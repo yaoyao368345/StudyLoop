@@ -41,7 +41,7 @@
   - **对应 AC**：`AC-05`、`AC-06`、`AC-07`
   - **验收命令**：`node scripts/verify.mjs`
 
-- [ ] **T04**: 重构 `content/nlm_bridge.js` 实现顶层零误报隔离、全题型 DOM 错题精准识别与子帧心跳端到端闭环
+- [x] **T04**: 重构 `content/nlm_bridge.js` 实现顶层零误报隔离、全题型 DOM 错题精准识别与子帧心跳端到端闭环
   - **目标**：
     1. 复用 `globalThis.__NLM_QUIZ_PARSER__` 消除重复解析代码，确保 `content/nlm_bridge.js` 精简清晰且 `< 1000` 行，关键通信不吞错。
     2. **顶层零误报**：`IS_TOP_FRAME === true` 时严禁执行 DOM 测验卡片扫描（彻底杜绝主页面 `listbox`/`radiogroup`/`<textarea>` 产生假题目），仅聚合子帧上报与严格网络题库；启动时向同帧 `MAIN` 发送 `NLM_BRIDGE_READY` 触发题库重放。

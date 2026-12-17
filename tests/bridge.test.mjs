@@ -1,0 +1,624 @@
+import assert from "node:assert/strict";
+import { setImmediate, setTimeout } from "node:timers/promises";
+import test from "node:test";
+import { createVmEnv } from "./helpers/vm_env.mjs";
+
+const parser = "content/quiz_parser.js";
+const interceptor = "content/nlm_interceptor.js";
+const bridge = "content/nlm_bridge.js";
+const tabId = 31;
+const notebookId = "t04";
+const notebookUrl = `https://notebooklm.google.com/notebook/${notebookId}`;
+const quizUrl = "https://quiz.scf.usercontent.goog/notebooklm-apps/shim.html";
+
+function connectTab(t, html = "") {
+  const frames = new Map();
+  const background = createVmEnv({
+    browserOptions: {
+      tabs: {
+        async sendMessage(id, message, options) {
+          assert.equal(id, tabId);
+          const targets = options?.frameId === undefined ? [...frames.values()] : [frames.get(options.frameId)];
+          const responses = await Promise.all(targets.map((frame) => frame.browser.runtime.onMessage.dispatch(message)));
+          assert.ok(responses.filter((response) => response !== undefined).length <= 1);
+          return responses.find((response) => response !== undefined);
+        }
+      }
+    }
+  });
+  t.after(() => background.dispose());
+  background.runScript("background/background.js");
+
+  function addFrame(frameId, markup) {
+    const frame = createVmEnv({
+      html: markup,
+      url: frameId ? quizUrl : notebookUrl,
+      top: frames.get(0)?.window,
+      subframe: Boolean(frameId),
+      xhr: () => ({ body: frame.nextQuiz }),
+      browserOptions: {
+        runtime: {
+          sendMessage(message) {
+            return background.browser.runtime.onMessage.dispatch(message, { tab: { id: tabId }, frameId });
+          }
+        }
+      }
+    });
+    frames.set(frameId, frame);
+    t.after(() => frame.dispose());
+    frame.runScript(parser);
+    frame.runScript(interceptor);
+    return frame;
+  }
+
+  const top = addFrame(0, html);
+  return {
+    top, background, addFrame,
+    scan: () => top.browser.runtime.sendMessage({ type: "REQUEST_FULL_TAB_SCAN" }),
+    session: async () => (await background.browser.storage.local.get("quizSessions")).quizSessions?.[notebookId],
+    badge: () => top.document.querySelector(".nlm-qb-badge").textContent,
+    toast: () => top.document.querySelector("#nlm-quiz-bridge-toast").textContent
+  };
+}
+
+function capture(frame, quiz) {
+  frame.nextQuiz = quiz;
+  frame.run(`{
+    const request = new XMLHttpRequest();
+    request.open("GET", "/_/NotebookLM/batchexecute", false);
+    request.send();
+  }`);
+  return setImmediate();
+}
+
+function makeQuiz(prefix, length) {
+  return {
+    questions: Array.from({ length }, (_, index) => {
+      const question = `${prefix}第 ${index + 1} 题`;
+      if (index === 3) return { question, blanks: ["1.3"], acceptedAnswers: ["1.3"] };
+      if (index === 4) return { question, type: "short_answer", modelAnswer: "漏电保护器切断电源" };
+      return { question, answerOptions: ["第一种方案", "第二种方案", "第三种方案"], correctAnswerIndex: 0 };
+    })
+  };
+}
+
+const wrongChoice = `
+  <article><div>3/26</div><h2>以下哪个是正确选项？</h2>
+    <div id="options" style="display:none">
+      <div>A. 第一种方案<div>✓ 正确答案</div><p>这里是 A 的解析。</p></div>
+      <div>B、第二种方案</div>
+      <div>C) 第三种方案<div>✗ 不太对</div><p>这里是 C 的解析。</p></div>
+    </div>
+  </article>`;
+const rightChoice = `
+  <article><div>2/26</div><h2>哪个操作可以消除干扰？</h2>
+    <div role="radiogroup">
+      <button role="radio" aria-checked="true">A 第一种方案<span>✓ 答对了</span></button>
+      <button role="radio">B 第二种方案</button>
+    </div>
+  </article>`;
+const fillCard = `
+  <article><div><span>4</span><span>/</span><span>26</span></div>
+    <p>由 <span class="katex"><span class="katex-mathml">重复公式<annotation>LaTeX 源码</annotation></span><span>U=IR</span></span>
+    可求得电流为 <input value="1.2"> A。<mat-icon>edit</mat-icon></p>
+    <p>系统会在测验结束时对此类问题进行评分</p>
+    <div>✗ 不太对 正确答案是：1.3。根据欧姆定律，电流等于电压除以电阻。</div>
+  </article>`;
+
+function matchingChoiceBank(prefix = "第一套", length = 26) {
+  const quiz = makeQuiz(prefix, length);
+  quiz.questions[2].question = "以下哪个是正确选项？";
+  return quiz;
+}
+
+async function waitFor(check) {
+  for (let i = 0; i < 80; i += 1) {
+    const result = await check();
+    if (result) return result;
+    await setTimeout(10);
+  }
+  assert.fail("Timed out waiting for the bridge update");
+}
+
+test("T04 AC-02 keeps top-frame controls and embedded quiz data out of DOM scans", async (t) => {
+  const tab = connectTab(t, `
+    <div>1/2</div><h2>NotebookLM 工作区</h2>
+    <div role="listbox"><div role="option">来源一</div><div role="option">来源二</div></div>
+    <div role="radiogroup"><div role="radio">快速模式</div><div role="radio">详细模式</div></div>
+    <div><button>A. 导入来源</button><button>B. 创建笔记</button></div>
+    <input value="搜索来源"><textarea>主页提示词</textarea>`);
+  const queries = [];
+  const document = tab.top.document;
+  const query = document.querySelectorAll.bind(document);
+  document.querySelectorAll = (selector) => {
+    queries.push(selector);
+    return query(selector);
+  };
+  document.body.setAttribute("data-app-data", JSON.stringify(makeQuiz("主页数据", 2)));
+  tab.top.runScript(bridge);
+  tab.top.window.dispatchEvent(new tab.top.window.MessageEvent("message", {
+    source: {}, data: {
+      source: "NLM_QUIZ_BRIDGE_MAIN", type: "QUIZ_BANK_CAPTURED", payload: makeQuiz("其他窗口", 2)
+    }
+  }));
+
+  assert.deepEqual(await tab.scan(), { ok: true, count: 0, total: 0, wrong: 0, subframeActive: false });
+  assert.equal(tab.badge(), "0 题 · 0 错");
+  assert.equal(document.getElementById("nlm-qb-only-wrong").checked, false);
+  assert.equal(await tab.session(), undefined);
+  assert.ok(queries.every((selector) => !/listbox|radiogroup|textarea|data-app-data/.test(selector)), queries.join("\n"));
+});
+
+test("T04 AC-04 resolves reversed choice feedback and strips option explanations", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, wrongChoice);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 1);
+  assert.equal(tab.badge(), "1 题 · 1 错");
+  const [wrong] = (await tab.session()).questions;
+  assert.equal(wrong.questionNumber, 3);
+  assert.equal(wrong.isCorrect, false);
+  assert.equal(wrong.userChoice, "C. 第三种方案");
+  assert.equal(wrong.correctAnswer, "A. 第一种方案");
+  assert.equal(wrong.explanation, "这里是 C 的解析。");
+  assert.deepEqual(wrong.options.map(({ text }) => text), ["第一种方案", "第二种方案", "第三种方案"]);
+
+  child.document.body.innerHTML = rightChoice;
+  await waitFor(async () => (await tab.session())?.questions.find((q) => q.questionNumber === 2));
+  const [right, previous] = (await tab.session()).questions;
+  assert.equal(right.isCorrect, true);
+  assert.equal(right.userChoice, right.correctAnswer);
+  assert.equal(right.userChoice, "A. 第一种方案");
+  assert.equal(previous.isCorrect, false);
+  assert.equal(tab.badge(), "2 题 · 1 错");
+});
+
+test("T04 AC-04 cleans KaTeX and merges a split 4/26 fill card into its numbered bank", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, fillCard);
+  const quiz = makeQuiz("电路测验", 26);
+  quiz.questions[3].question = "由 $U=IR$ 可求得电流为 ____ A。";
+  // The child sends the inline-script bank before the visible card update.
+  const script = child.document.createElement("script");
+  script.textContent = "window.quiz = " + JSON.stringify(quiz);
+  child.document.body.appendChild(script);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).total, 26);
+  const session = await tab.session();
+  const result = session.questions[3];
+  assert.equal(result.question, quiz.questions[3].question);
+  assert.equal(result.questionNumber, 4);
+  assert.equal(result.quizTotal, 26);
+  assert.equal(result.questionType, "fill_in_blank");
+  assert.equal(result.userChoice, "1.2");
+  assert.equal(result.correctAnswer, "1.3");
+  assert.equal(result.isCorrect, false);
+  assert.match(result.explanation, /^根据欧姆定律/);
+  const domUpdate = child.calls.runtimeMessages.find((msg) => msg.payload?.source === "dom");
+  assert.equal(domUpdate.payload.questions[0].question, "由 U=IR 可求得电流为 ____ A。");
+  assert.match(child.calls.runtimeMessages.find((msg) => msg.payload?.source === "app-data").payload.quizSignature, /^26:/);
+});
+
+test("T04 AC-04 captures textarea and contenteditable grades through input and DOM changes", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, `
+    <article><div>5/26</div><h2>简述漏电保护的作用。</h2><textarea></textarea>
+    <aside>部分正确 / 不太准确<div>参考答案：漏电时切断供电。</div><div>解析：需指出动作条件。</div></aside></article>`);
+  child.document.querySelector("textarea").value = "保护负载";
+  child.runScript(bridge);
+  const first = await waitFor(async () => (await tab.session())?.questions[0]);
+  assert.equal(first.questionType, "short_answer");
+  assert.equal(first.question, "简述漏电保护的作用。");
+  assert.equal(first.userChoice, "保护负载");
+  assert.equal(first.isCorrect, false);
+  assert.equal(first.correctAnswer, "漏电时切断供电");
+  assert.equal(first.explanation, "需指出动作条件。");
+
+  child.document.body.innerHTML = `
+    <article><div>6/26</div><h2>为什么要接地？</h2><div contenteditable="true">降低触电风险</div>
+    <aside>完全正确<div>Model answer: 降低触电风险</div></aside></article>`;
+  const second = await waitFor(async () => (await tab.session())?.questions.find((q) => q.questionNumber === 6));
+  assert.equal(second.questionType, "short_answer");
+  assert.equal(second.question, "为什么要接地？");
+  assert.equal(second.userChoice, "降低触电风险");
+  assert.equal(second.correctAnswer, "降低触电风险");
+  assert.equal(second.isCorrect, true);
+
+  child.document.body.innerHTML = `
+    <article><div>7/26</div><h2>如何减少浪涌？</h2><textarea></textarea></article>`;
+  const textarea = child.document.querySelector("textarea");
+  await waitFor(async () => (await tab.session())?.questions.find((q) => q.questionNumber === 7));
+  textarea.value = "使用保护器";
+  textarea.dispatchEvent(new child.window.InputEvent("input", { bubbles: true }));
+  await waitFor(async () => (await tab.session())?.questions.find((q) => q.questionNumber === 7)?.userChoice === "使用保护器");
+});
+
+test("T04 AC-03 preserves submitted answers on replay and replaces the bank on quiz change", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = matchingChoiceBank();
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, wrongChoice);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 1);
+  const first = (await tab.session()).questions[2];
+  assert.equal(first.explanation, "这里是 C 的解析。");
+  await capture(tab.top, quiz);
+  const replay = await tab.session();
+  assert.deepEqual(replay.stats, { total: 26, answered: 1, correct: 0, wrong: 1 });
+  assert.equal(replay.questions[2].userChoice, first.userChoice);
+  assert.equal(replay.questions[2].isCorrect, first.isCorrect);
+  assert.equal(replay.questions[2].explanation, first.explanation);
+
+  await capture(tab.top, makeQuiz("第二套", 15));
+  assert.deepEqual(await tab.scan(), { ok: true, count: 0, total: 15, wrong: 0, subframeActive: true });
+  const replacement = await tab.session();
+  assert.deepEqual(replacement.questions.map((q) => q.questionNumber), Array.from({ length: 15 }, (_, i) => i + 1));
+  assert.ok(replacement.questions.every((q) => q.question.startsWith("第二套") && !q.userChoice));
+  assert.equal(tab.badge(), "15 题 · 0 错");
+});
+
+test("T04 AC-05 diagnoses missing iframe permissions with both zero and existing questions", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const scanButton = () => tab.top.document.getElementById("nlm-qb-scan");
+  await scanButton().onclick();
+  assert.match(tab.toast(), /未检测到活跃测验子帧.*先打开测验.*\*\.usercontent\.goog 站点权限/);
+  assert.equal(tab.badge(), "0 题 · 0 错");
+
+  await capture(tab.top, makeQuiz("父帧题库", 2));
+  const toast = tab.top.document.getElementById("nlm-quiz-bridge-toast");
+  toast.textContent = "";
+  toast.classList.remove("show");
+  await scanButton().onclick();
+  assert.equal(tab.toast(), "已捕获 2 题（0 错），但未检测到活跃测验子帧。请先打开测验，或检查 *.usercontent.goog 站点权限。");
+  assert.equal(toast.classList.contains("show"), true);
+  assert.equal(tab.badge(), "2 题 · 0 错");
+});
+
+test("T04 AC-05 replays an early MAIN capture and relays heartbeat and answers across frames", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(6, wrongChoice);
+  const quiz = matchingChoiceBank("子帧早期题库");
+  await capture(child, quiz);
+  assert.equal(await tab.session(), undefined);
+  assert.equal(child.messages.filter((msg) => msg.type === "QUIZ_BANK_CAPTURED").length, 1);
+
+  child.runScript(bridge);
+  const scan = await tab.scan();
+  assert.equal(scan.ok, true);
+  assert.equal(scan.total, 26);
+  assert.equal(scan.wrong, 1);
+  assert.equal(scan.subframeActive, true);
+  assert.ok(child.messages.some((msg) =>
+    msg.type === "NLM_BRIDGE_READY" && msg.source === "NLM_QUIZ_BRIDGE_ISOLATED"));
+  assert.equal(child.messages.filter((msg) => msg.type === "QUIZ_BANK_CAPTURED").length, 2);
+  const heartbeats = child.calls.runtimeMessages.filter((msg) => msg.type === "FRAME_HEARTBEAT");
+  assert.equal(heartbeats.length, 2);
+  assert.ok(heartbeats.every(({ payload }) => payload.frameUrl === quizUrl && Number.isFinite(payload.timestamp)));
+  const routed = tab.background.calls.tabMessages;
+  assert.ok(routed.some(({ message, options }) => message.type === "TOP_FRAME_HEARTBEAT" &&
+    message.payload.frameId === 6 && options.frameId === 0));
+  assert.ok(routed.some(({ message, options }) => message.type === "TOP_MERGE_FRAME_QUESTIONS" &&
+    message.payload.source === "network" && options.frameId === 0));
+  assert.ok(routed.some(({ message, options }) => message.type === "FORCE_SCAN_DOM" && options === undefined));
+  assert.equal(tab.badge(), "26 题 · 1 错");
+  assert.deepEqual([...tab.top.warnings, ...child.warnings, ...tab.background.warnings], []);
+});
+
+test("T04 AC-03 never relabels a stale card when the same child captures a new 26-question bank", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, wrongChoice);
+  const first = matchingChoiceBank("旧测验");
+  await capture(child, first);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 1);
+
+  const next = makeQuiz("新测验", 26);
+  const updatesBeforeSwitch = child.calls.runtimeMessages.length;
+  const inspections = [];
+  const query = child.document.querySelectorAll.bind(child.document);
+  child.document.querySelectorAll = (selector) => {
+    inspections.push(selector);
+    return query(selector);
+  };
+  await capture(child, next);
+  assert.equal(inspections.length, 0, "MAIN switch must not immediately rescan the old markup");
+  const signedBank = child.calls.runtimeMessages.slice(updatesBeforeSwitch).find(({ payload }) => payload?.source === "network");
+  assert.ok(signedBank?.payload.quizSignature);
+  assert.equal((await tab.session()).stats.wrong, 0);
+  assert.equal((await tab.scan()).wrong, 0);
+  assert.ok(inspections.length > 0, "FORCE_SCAN_DOM must inspect the child");
+  assert.equal(child.calls.runtimeMessages.slice(updatesBeforeSwitch).filter(({ payload }) => payload?.source === "dom").length, 0);
+  assert.equal(tab.badge(), "26 题 · 0 错");
+  assert.ok((await tab.session()).questions.every((q) => q.question.startsWith("新测验")));
+
+  child.document.querySelector("h2").textContent = next.questions[2].question;
+  assert.equal((await tab.scan()).wrong, 1);
+  assert.ok(child.calls.runtimeMessages.slice(updatesBeforeSwitch).some(({ payload }) =>
+    payload?.source === "dom" && payload.quizSignature === signedBank.payload.quizSignature &&
+    payload.questions[0].question === next.questions[2].question));
+});
+
+test("T04 AC-04 infers a clicked button against the bank and gives explicit errors priority", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  await capture(tab.top, makeQuiz("选择题反馈", 2));
+  const child = tab.addFrame(1, `
+    <article><div>2/2</div><h2>选择题反馈第 2 题</h2>
+      <div><button id="a">第一种方案</button><button id="b">第二种方案</button></div>
+    </article>`);
+  child.runScript(bridge);
+  child.document.getElementById("a").click();
+  await waitFor(async () => (await tab.session())?.questions[1].isCorrect === true);
+  assert.equal((await tab.session()).questions[1].userChoice, "A. 第一种方案");
+  const a = child.document.getElementById("a");
+  const b = child.document.getElementById("b");
+  a.setAttribute("class", "correct");
+  a.setAttribute("aria-pressed", "true");
+  b.setAttribute("style", "color: rgb(200, 20, 20)");
+  b.innerHTML = "第二种方案<mat-icon>cancel</mat-icon>";
+  await waitFor(async () => (await tab.session())?.questions[1].isCorrect === false);
+  const result = (await tab.session()).questions[1];
+  assert.equal(result.userChoice, "B. 第二种方案");
+  assert.equal(result.correctAnswer, "A. 第一种方案");
+});
+
+test("T04 AC-03 replaces colliding signatures when only the three sampled stems match", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const first = matchingChoiceBank("旧题库");
+  const second = makeQuiz("另一套题库", 26);
+  for (const index of [0, 13, 25]) second.questions[index] = first.questions[index];
+  await capture(tab.top, first);
+  const iframe = tab.addFrame(1, wrongChoice);
+  iframe.document.body.setAttribute("data-app-data", JSON.stringify(first));
+  iframe.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 1);
+
+  await capture(tab.top, second);
+  const banks = tab.top.messages.filter(({ type, payload }) => type === "QUIZ_BANK_CAPTURED" && payload.questions.length === 26);
+  const oldBank = banks.find(({ payload }) => payload.questions[1].question === first.questions[1].question);
+  const newBank = banks.find(({ payload }) => payload.questions[1].question === second.questions[1].question);
+  assert.ok(oldBank && newBank, "Both complete banks must be captured by MAIN");
+  assert.equal(oldBank.payload.quizSignature, newBank.payload.quizSignature);
+  const beforeReplay = iframe.calls.runtimeMessages.length;
+  assert.deepEqual(await tab.scan(), { ok: true, count: 0, total: 26, wrong: 0, subframeActive: true });
+  assert.ok(iframe.calls.runtimeMessages.slice(beforeReplay).some(({ payload }) =>
+    payload?.source === "dom" && payload.quizSignature === newBank.payload.quizSignature &&
+    payload.questions[0].isCorrect === false));
+  const session = await tab.session();
+  assert.deepEqual(session.questions.map(({ question }) => question), second.questions.map(({ question }) => question));
+  assert.ok(session.questions.every((question) => !question.userChoice && question.isCorrect === null));
+});
+
+test("T04 AC-03 rejects unsigned old iframe grades at the same number and accepts the current stem", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  await capture(tab.top, matchingChoiceBank());
+  const child = tab.addFrame(1, wrongChoice);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 1);
+
+  const next = makeQuiz("接地保护测试", 26);
+  next.questions[2].question = "接地保护装置应当怎样测试？";
+  await capture(tab.top, next);
+  const updateCount = child.calls.runtimeMessages.length;
+  assert.equal((await tab.scan()).wrong, 0);
+  const staleUpdates = child.calls.runtimeMessages.slice(updateCount).filter(({ payload }) => payload?.source === "dom");
+  assert.ok(staleUpdates.some(({ payload }) => !payload.quizSignature &&
+    payload.questions[0].questionNumber === 3 && payload.questions[0].isCorrect === false));
+  const newQuestion = (await tab.session()).questions[2];
+  assert.equal(newQuestion.isCorrect, null);
+  assert.equal(newQuestion.userChoice, "");
+  assert.equal(newQuestion.explanation, "");
+
+  child.document.querySelector("h2").textContent = "第 3 题：接地保护装置应当怎样测试？";
+  assert.equal((await tab.scan()).wrong, 1);
+  const graded = (await tab.session()).questions[2];
+  assert.equal(graded.question, next.questions[2].question);
+  assert.equal(graded.userChoice, "C. 第三种方案");
+});
+
+test("T04 AC-04 grades positive written feedback independently of answer and explanation text", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, `
+    <article><div>5/26</div><h2>校验码有什么作用？</h2><textarea>检测传输错误</textarea>
+    <aside>答对了！解析：校验码能检测传输错误。</aside></article>`);
+  child.runScript(bridge);
+  const first = await waitFor(async () => (await tab.session())?.questions[0]);
+  assert.equal(first.isCorrect, true);
+  assert.equal(first.explanation, "校验码能检测传输错误。");
+  assert.equal(tab.badge(), "1 题 · 0 错");
+  child.document.querySelector("aside").textContent = "回答正确！参考答案：错误检测。解析：Not quite 是一道例题的反馈。";
+  await waitFor(async () => (await tab.session())?.questions[0].correctAnswer === "错误检测");
+  assert.equal((await tab.session()).questions[0].isCorrect, true);
+});
+
+test("T04 AC-04 preserves true/false and fraction option bodies", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, `
+    <article><div>1/3</div><h2>交流电的频率是固定的吗？</h2>
+      <div role="radiogroup">
+        <button>正确<div>✓ 正确答案</div></button>
+        <button>错误<div>✗ 不太对</div></button>
+      </div>
+    </article>`);
+  child.runScript(bridge);
+  const first = await waitFor(async () => (await tab.session())?.questions[0]);
+  assert.deepEqual(first.options.map(({ text }) => text), ["正确", "错误"]);
+  assert.equal(first.userChoice, "B. 错误");
+  assert.equal(first.correctAnswer, "A. 正确");
+  assert.equal(first.isCorrect, false);
+
+  child.document.body.innerHTML = `
+    <article><h2>哪个分数大于三分之一？</h2>
+      <div role="listbox">
+        <div role="option">1/2</div>
+        <div role="option">1/3</div>
+        <div role="option">1/4</div>
+      </div><div>2/3</div>
+    </article>`;
+  const second = await waitFor(async () => (await tab.session())?.questions.find((q) => q.questionNumber === 2));
+  assert.deepEqual(second.options.map(({ text }) => text), ["1/2", "1/3", "1/4"]);
+  assert.equal(second.quizTotal, 3);
+  assert.equal(second.isCorrect, null);
+});
+
+test("T04 AC-04 detects unlabeled div options via grades with no verdict text", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, `
+    <article><div>3/26</div><h2>用什么器件保护电路？</h2>
+      <div id="choices">
+        <div style="border-color: rgb(35, 155, 70)">保险丝<mat-icon>check_circle</mat-icon></div>
+        <div>普通电阻</div>
+        <div style="background-color: rgb(190, 40, 35)">电感线圈<mat-icon>cancel</mat-icon></div>
+      </div>
+    </article>`);
+  child.runScript(bridge);
+  const result = await waitFor(async () => (await tab.session())?.questions[0]);
+  assert.equal(result.isCorrect, false);
+  assert.equal(result.userChoice, "C. 电感线圈");
+  assert.equal(result.correctAnswer, "A. 保险丝");
+  assert.deepEqual(result.options.map(({ text }) => text), ["保险丝", "普通电阻", "电感线圈"]);
+
+  const beforeColorOnlyScan = child.calls.runtimeMessages.length;
+  child.document.querySelectorAll("mat-icon").forEach((icon) => icon.remove());
+  await tab.scan();
+  assert.ok(child.calls.runtimeMessages.slice(beforeColorOnlyScan).some(({ payload }) => payload?.source === "dom" &&
+    payload.questions[0].isCorrect === false && payload.questions[0].userChoice === "C. 电感线圈"));
+});
+
+test("T04 AC-03 hard-rejects a different signature even when the stem and two options agree", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const oldQuiz = matchingChoiceBank("旧版本");
+  const newQuiz = matchingChoiceBank("新版本");
+  newQuiz.questions[2].answerOptions = ["第一种方案", "第二种方案", "新第三种方案"];
+  const child = tab.addFrame(1, wrongChoice);
+  await capture(child, oldQuiz);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 1);
+  await capture(tab.top, newQuiz);
+  const currentSignature = tab.top.messages.find(({ type, payload }) =>
+    type === "QUIZ_BANK_CAPTURED" && payload.questions.length === 26).payload.quizSignature;
+  const start = child.calls.runtimeMessages.length;
+  assert.equal((await tab.scan()).wrong, 0);
+  const oldReport = child.calls.runtimeMessages.slice(start).find(({ payload }) => payload?.source === "dom").payload;
+  assert.ok(oldReport.quizSignature && oldReport.quizSignature !== currentSignature);
+  assert.equal(oldReport.questions[0].question, newQuiz.questions[2].question);
+  assert.equal((await tab.session()).questions[2].isCorrect, null);
+  // The same card without a signature meets the 2/3 option threshold. This ensures
+  // the preceding rejection exercised the signature gate.
+  await child.browser.runtime.sendMessage({ type: "FRAME_QUIZ_UPDATE", payload: { ...oldReport, quizSignature: undefined } });
+  assert.equal((await tab.session()).questions[2].isCorrect, false);
+});
+
+test("T04 AC-03 rejects a one-character stem change and requires option overlap for every DOM report", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = matchingChoiceBank("材料测验");
+  const currentStem = "以下哪种材料的导电性最好？";
+  quiz.questions[2].question = currentStem;
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, wrongChoice.replace("以下哪个是正确选项？", "以下哪种材料的导电性最差？"));
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 0);
+  const unsigned = child.calls.runtimeMessages.find(({ payload }) => payload?.source === "dom").payload;
+  assert.equal(unsigned.quizSignature, undefined);
+  assert.equal(unsigned.questions[0].isCorrect, false);
+
+  const currentSignature = tab.top.messages.find(({ type, payload }) =>
+    type === "QUIZ_BANK_CAPTURED" && payload.questions.length === 26).payload.quizSignature;
+  for (const quizSignature of [undefined, currentSignature]) {
+    const report = { ...unsigned.questions[0], question: currentStem,
+      options: [{ label: "A", text: "铜" }, { label: "B", text: "铝" }, { label: "C", text: "第三种方案" }] };
+    await child.browser.runtime.sendMessage({ type: "FRAME_QUIZ_UPDATE", payload: { ...unsigned, quizSignature, questions: [report] } });
+    assert.equal((await tab.session()).questions[2].isCorrect, null);
+  }
+  const writtenReport = { ...unsigned.questions[0], question: currentStem, questionType: "short_answer", options: [] };
+  await child.browser.runtime.sendMessage({
+    type: "FRAME_QUIZ_UPDATE",
+    payload: { ...unsigned, quizSignature: currentSignature, questions: [writtenReport] }
+  });
+  assert.equal((await tab.session()).questions[2].isCorrect, null);
+
+  child.document.querySelector("h2").textContent = currentStem;
+  assert.equal((await tab.scan()).wrong, 1);
+});
+
+test("T04 AC-04 merges an unsigned Unicode square root and extracts a fill stem outside its input wrapper", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("平方根测验", 26);
+  quiz.questions[3].question = String.raw`求 $\sqrt{9}$ = ____`;
+  quiz.questions[3].acceptedAnswers = ["3"];
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, `
+    <article><div>4/26</div><div>求 <span class="katex"><span class="katex-mathml">sqrt 9</span>√9</span> =</div>
+      <div><input value="2"></div><aside>✗ 不太对<div>正确答案是：3。</div></aside>
+    </article>`);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 1);
+  const payload = child.calls.runtimeMessages.find(({ payload }) => payload?.source === "dom").payload;
+  assert.equal(payload.quizSignature, undefined);
+  assert.equal(payload.questions[0].question, "求 √9 = ____");
+  const question = (await tab.session()).questions[3];
+  assert.equal(question.question, quiz.questions[3].question);
+  assert.equal(question.userChoice, "2");
+  assert.equal(question.correctAnswer, "3");
+  assert.equal(question.isCorrect, false);
+});
+
+test("T04 AC-04 infers signed numeric choices without confusing A. -1 and B. 1", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("符号测验", 2);
+  quiz.questions[1] = { question: "其中哪个是负数？", answerOptions: ["-1", "1"], correctAnswerIndex: 0 };
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, `
+    <article><div>2/2</div><h2>其中哪个是负数？</h2>
+      <div><button>A. −1</button><button id="positive">B. 1</button></div>
+    </article>`);
+  child.runScript(bridge);
+  child.document.getElementById("positive").click();
+  assert.equal((await tab.scan()).wrong, 1);
+  const question = (await tab.session()).questions[1];
+  assert.equal(question.userChoice, "B. 1");
+  assert.equal(question.correctAnswer, "A. -1");
+  assert.equal(question.isCorrect, false);
+});
+
+test("T04 AC-04 preserves '不正确' in unanswered choices and separates adjacent English feedback spans", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const child = tab.addFrame(1, `
+    <article><div>1/2</div><h2>选择适合的描述。</h2>
+      <div><div aria-label="A. 接线不正确">A. 接线不正确</div><div>B. <span>不正确</span></div></div>
+    </article>`);
+  child.runScript(bridge);
+  assert.equal((await tab.scan()).wrong, 0);
+  const [unanswered] = (await tab.session()).questions;
+  assert.deepEqual(unanswered.options.map(({ text }) => text), ["接线不正确", "不正确"]);
+  assert.equal(unanswered.isCorrect, null);
+  assert.equal(unanswered.userChoice, "");
+
+  child.document.body.innerHTML = `
+    <article><div>2/2</div><h2>Which material conducts electricity?</h2>
+      <div><div>Copper<span>Right answer</span></div><div>Rubber<span>Not quite</span></div></div>
+    </article>`;
+  assert.equal((await tab.scan()).wrong, 1);
+  const [, graded] = (await tab.session()).questions;
+  assert.deepEqual(graded.options.map(({ text }) => text), ["Copper", "Rubber"]);
+  assert.equal(graded.isCorrect, false);
+  assert.equal(graded.userChoice, "B. Rubber");
+  assert.equal(graded.correctAnswer, "A. Copper");
+});
