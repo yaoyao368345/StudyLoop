@@ -27,7 +27,7 @@
   - **对应 AC**：`AC-01`、`AC-02`、`AC-03`、`AC-07`
   - **验收命令**：`node scripts/verify.mjs`
 
-- [ ] **T03**: 完善 `background/background.js` 与 `popup/popup.js` 跨帧心跳/全帧扫描路由及默认全量导出设置迁移
+- [x] **T03**: 完善 `background/background.js` 与 `popup/popup.js` 跨帧心跳/全帧扫描路由及默认全量导出设置迁移
   - **目标**：
     1. 在 `background/background.js` 中锁定并实现完整跨帧消息契约：
        - `FRAME_HEARTBEAT` → 转发 `TOP_FRAME_HEARTBEAT` 到同标签页 `frameId: 0`。

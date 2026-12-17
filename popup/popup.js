@@ -91,7 +91,7 @@ async function saveSettings() {
 
 async function loadState() {
   const res = await api.runtime.sendMessage({ type: "GET_ALL_SESSIONS" });
-  if (!res?.ok) return;
+  if (!res?.ok) return res;
   sessionsMap = res.quizSessions || {};
   const settings = res.settings || {};
 
@@ -104,6 +104,7 @@ async function loadState() {
   if (formatRadio) formatRadio.checked = true;
 
   renderSessions();
+  return res;
 }
 
 [elOnlyWrong, elAutoNotebook, elAutoSend].forEach((el) => {
@@ -119,17 +120,40 @@ elPrompt.addEventListener("input", () => {
 });
 
 btnScanTab.addEventListener("click", async () => {
-  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url || !/notebook(lm)?\.google\.com/.test(tab.url)) {
-    setStatus("请先切到 NotebookLM 页面再点击扫描", true);
-    return;
-  }
   try {
-    const res = await api.tabs.sendMessage(tab.id, { type: "FORCE_SCAN_DOM" });
-    await loadState();
-    setStatus(res?.total ? `扫描完成，已捕获 ${res.total} 题` : "当前页面未检测到测验卡片");
-  } catch {
-    setStatus("请刷新一下 NotebookLM 页面后再试", true);
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id == null || !/^https:\/\/notebook(lm)?\.google\.com\//i.test(tab.url)) {
+      setStatus("请先切到 NotebookLM 页面再点击扫描", true);
+      return;
+    }
+    const res = await api.runtime.sendMessage({ type: "REQUEST_FULL_TAB_SCAN", tabId: tab.id });
+    if (!res || res.ok === false) throw new Error(res?.error || "后台未返回扫描结果");
+    const refreshed = await loadState();
+    if (!refreshed?.ok) throw new Error(refreshed?.error || "无法刷新测验会话");
+
+    const total = res.total ?? res.count ?? 0;
+    let summary = "";
+    if (total > 0) {
+      // Older content scripts omit wrong; use the refreshed session for this notebook.
+      const pathname = new URL(tab.url).pathname;
+      const notebookId = pathname.match(/\/notebook\/([^/?#]+)/)?.[1] ?? `page_${pathname.replace(/\W+/g, "_")}`;
+      const session = sessionsMap[notebookId];
+      const wrong = res.wrong ?? session?.stats?.wrong
+        ?? session?.questions?.filter((q) => q.isCorrect === false).length ?? 0;
+      summary = `已捕获 ${total} 题（其中 ${wrong} 错）`;
+    }
+
+    if (res.subframeActive === false) {
+      const prefix = summary ? `${summary}，但` : "";
+      setStatus(`${prefix}未检测到活跃测验子帧。请先打开测验，或检查 *.usercontent.goog 站点权限。`, true);
+    } else if (summary) {
+      setStatus(`扫描完成，${summary}`);
+    } else {
+      setStatus("当前页面未检测到测验卡片");
+    }
+  } catch (err) {
+    console.warn("[NLM-Quiz-Bridge]", "扫描当前页失败", err);
+    setStatus(`扫描失败：${err?.message || String(err)}`, true);
   }
 });
 

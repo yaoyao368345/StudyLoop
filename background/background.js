@@ -9,6 +9,7 @@
 const api = typeof browser !== "undefined" ? browser : chrome;
 
 const DEFAULT_SETTINGS = {
+  settingsVersion: 2,
   format: "md", // "md" | "json"
   onlyWrong: false,
   autoSelectNotebook: true,
@@ -19,21 +20,39 @@ const DEFAULT_SETTINGS = {
 
 async function getSettings() {
   const { settings } = await api.storage.sync.get("settings");
+  if (settings && !(Number(settings.settingsVersion) >= DEFAULT_SETTINGS.settingsVersion)) {
+    const migrated = {
+      ...DEFAULT_SETTINGS,
+      ...settings,
+      onlyWrong: DEFAULT_SETTINGS.onlyWrong,
+      settingsVersion: DEFAULT_SETTINGS.settingsVersion
+    };
+    await api.storage.sync.set({ settings: migrated });
+    return migrated;
+  }
   return { ...DEFAULT_SETTINGS, ...(settings || {}) };
 }
 
+const NO_WRONG_QUESTIONS_NOTE = "未检测到明确标记为“错误”的题目，已自动附上全部已捕获题目。";
+
+function sortQuestions(questions) {
+  return [...(questions || [])].sort((a, b) =>
+    (Number(a.questionNumber) || Infinity) - (Number(b.questionNumber) || Infinity)
+  );
+}
+
 function buildMarkdownReport(session, onlyWrong) {
-  const all = session.questions || [];
+  const all = sortQuestions(session.questions);
   const filtered = onlyWrong ? all.filter((q) => q.isCorrect === false) : all;
   const targetList = filtered.length > 0 ? filtered : all;
   const fallbackNote =
     onlyWrong && filtered.length === 0
-      ? "> 注：未检测到明确标记为“错误”的题目，已自动附上全部已捕获题目。\n\n"
+      ? `> 注：${NO_WRONG_QUESTIONS_NOTE}\n\n`
       : "";
 
   const stats = session.stats || {
     total: all.length,
-    answered: all.filter((q) => q.userChoice || q.isCorrect !== null).length,
+    answered: all.filter((q) => q.userChoice || typeof q.isCorrect === "boolean").length,
     correct: all.filter((q) => q.isCorrect === true).length,
     wrong: all.filter((q) => q.isCorrect === false).length
   };
@@ -71,7 +90,7 @@ function buildMarkdownReport(session, onlyWrong) {
 }
 
 function buildJsonReport(session, onlyWrong) {
-  const all = session.questions || [];
+  const all = sortQuestions(session.questions);
   const filtered = onlyWrong ? all.filter((q) => q.isCorrect === false) : all;
   const items = filtered.length > 0 ? filtered : all;
   return JSON.stringify(
@@ -80,6 +99,7 @@ function buildJsonReport(session, onlyWrong) {
       exportedAt: new Date().toISOString(),
       stats: session.stats,
       filterMode: onlyWrong && filtered.length > 0 ? "wrong_only" : "all",
+      ...(onlyWrong && filtered.length === 0 ? { note: NO_WRONG_QUESTIONS_NOTE } : {}),
       items
     },
     null,
@@ -110,7 +130,8 @@ async function openOrFocusGeminiAndInject(transferPayload) {
         type: "INJECT_QUIZ_PAYLOAD",
         payload: transferPayload
       });
-    } catch {
+    } catch (err) {
+      console.warn("[NLM-Quiz-Bridge]", "Gemini 消息发送失败，将重新加载标签页重试", err);
       await api.tabs.reload(targetTab.id);
     }
   } else {
@@ -123,31 +144,52 @@ async function openOrFocusGeminiAndInject(transferPayload) {
   return { ok: true, tabId: targetTab.id };
 }
 
+async function relayToTopFrame(msg, sender) {
+  const tabId = sender?.tab?.id;
+  if (tabId == null) return { ok: false, error: "缺少标签页上下文" };
+
+  const message = msg.type === "FRAME_HEARTBEAT"
+    ? {
+        type: "TOP_FRAME_HEARTBEAT",
+        payload: {
+          ...(msg.payload || {}),
+          frameId: sender?.frameId ?? null,
+          receivedAt: Date.now()
+        }
+      }
+    : { type: "TOP_MERGE_FRAME_QUESTIONS", payload: msg.payload };
+  const response = await api.tabs.sendMessage(tabId, message, { frameId: 0 });
+  if (response?.ok === false) throw new Error(response.error || "顶层帧拒绝了消息");
+  return { ok: true };
+}
+
+async function requestFullTabScan(msg, sender) {
+  let tabId = [msg.tabId, msg.payload?.tabId].find((id) => Number.isInteger(id) && id >= 0)
+    ?? sender?.tab?.id;
+  if (tabId == null) {
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id == null || !/^https:\/\/notebook(lm)?\.google\.com\//i.test(tab.url)) {
+      return { ok: false, error: "当前标签页不是 NotebookLM 页面" };
+    }
+    tabId = tab.id;
+  }
+
+  // Omit frameId so the quiz iframe scans while the top frame returns the aggregate.
+  const response = await api.tabs.sendMessage(tabId, { type: "FORCE_SCAN_DOM" });
+  if (!response || response.ok === false) {
+    throw new Error(response?.error || "NotebookLM 顶层帧未返回扫描结果");
+  }
+  return response;
+}
+
 api.runtime.onMessage.addListener((msg, sender) => {
   return (async () => {
-    if (msg.type === "FRAME_QUIZ_UPDATE") {
-      const tabId = sender?.tab?.id;
-      if (tabId != null) {
-        await api.tabs
-          .sendMessage(
-            tabId,
-            {
-              type: "TOP_MERGE_FRAME_QUESTIONS",
-              payload: msg.payload
-            },
-            { frameId: 0 }
-          )
-          .catch(() => {});
-      }
-      return { ok: true };
+    if (msg.type === "FRAME_HEARTBEAT" || msg.type === "FRAME_QUIZ_UPDATE") {
+      return relayToTopFrame(msg, sender);
     }
 
     if (msg.type === "REQUEST_FULL_TAB_SCAN") {
-      const tabId = sender?.tab?.id;
-      if (tabId != null) {
-        await api.tabs.sendMessage(tabId, { type: "FORCE_SCAN_DOM" }).catch(() => {});
-      }
-      return { ok: true };
+      return requestFullTabScan(msg, sender);
     }
 
     if (msg.type === "SAVE_QUIZ_SESSION") {
@@ -166,7 +208,11 @@ api.runtime.onMessage.addListener((msg, sender) => {
 
     if (msg.type === "SAVE_SETTINGS") {
       const current = await getSettings();
-      const merged = { ...current, ...(msg.payload || {}) };
+      const merged = {
+        ...current,
+        ...(msg.payload || {}),
+        settingsVersion: DEFAULT_SETTINGS.settingsVersion
+      };
       await api.storage.sync.set({ settings: merged });
       return { ok: true, settings: merged };
     }
@@ -224,5 +270,8 @@ api.runtime.onMessage.addListener((msg, sender) => {
     }
 
     return { ok: false, error: "未知消息类型" };
-  })().catch((err) => ({ ok: false, error: err?.message || String(err) }));
+  })().catch((err) => {
+    console.warn("[NLM-Quiz-Bridge]", "处理消息失败", msg?.type, err);
+    return { ok: false, error: err?.message || String(err) };
+  });
 });
