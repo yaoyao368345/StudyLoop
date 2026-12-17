@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NotebookLM Quiz → Gemini</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>Quiz → Gemini 复盘</h1>
+        <p class="subtitle">捕获 NotebookLM 测验数据，一键喂给 Gemini</p>
+      </div>
+      <button id="btn-scan-tab" class="btn small secondary" title="扫描当前 NotebookLM 页面">扫描当前页</button>
+    </header>
+
+    <section class="card">
+      <div class="section-title">已捕获的测验会话</div>
+      <div id="session-list" class="session-list">
+        <div class="empty">暂无测验记录。请先在 NotebookLM Studio 中打开测验并作答。</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">发送配置</div>
+      <div class="options-grid">
+        <label class="checkbox-row">
+          <input type="checkbox" id="opt-only-wrong" />
+          <span>仅发送错题（无错题时自动发全部）</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="opt-auto-notebook" />
+          <span>自动切换 Gemini 侧边栏同名笔记本</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="opt-auto-send" />
+          <span>注入后自动点击发送</span>
+        </label>
+        <div class="format-row">
+          <span>附件格式：</span>
+          <label><input type="radio" name="format" value="md" /> Markdown (.md)</label>
+          <label><input type="radio" name="format" value="json" /> JSON (.json)</label>
+        </div>
+      </div>
+
+      <label class="prompt-label" for="prompt-template">复盘指令模板</label>
+      <textarea id="prompt-template" rows="4"></textarea>
+    </section>
+
+    <footer class="footer">
+      <button id="btn-send-gemini" class="btn primary full" disabled>一键发送到 Gemini 复盘</button>
+      <div class="secondary-actions">
+        <button id="btn-copy" class="btn secondary" disabled>复制内容</button>
+        <button id="btn-download" class="btn secondary" disabled>下载附件</button>
+        <button id="btn-delete" class="btn danger" disabled>删除选中</button>
+      </div>
+      <div id="status-msg" class="status-msg"></div>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

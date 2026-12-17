@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "roles": {
+    "reviewer": {
+      "model": "gpt-6.3-astra"
+    }
+  }
+}
