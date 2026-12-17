@@ -45,6 +45,7 @@
         "https://*.usercontent.goog/*"
       ],
       "js": [
+        "content/quiz_parser.js",
         "content/nlm_interceptor.js"
       ],
       "run_at": "document_start",
@@ -59,6 +60,7 @@
         "https://*.usercontent.goog/*"
       ],
       "js": [
+        "content/quiz_parser.js",
         "content/nlm_bridge.js"
       ],
       "css": [

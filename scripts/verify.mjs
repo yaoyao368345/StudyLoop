@@ -96,6 +96,9 @@ export function verifyManifest(directory = root) {
     const script = scripts.find((entry) => entry.world === world);
     assert.ok(script, "Missing NotebookLM " + world + " entry");
     assert.ok(script.js.includes(requiredScript), world + " missing script: " + requiredScript);
+    const parserIndex = script.js.indexOf("content/quiz_parser.js");
+    assert.ok(parserIndex >= 0 && parserIndex < script.js.indexOf(requiredScript),
+      world + " must load content/quiz_parser.js before " + requiredScript);
     for (const host of notebookHosts) {
       assert.ok(script.matches.includes(host), world + " missing match: " + host);
     }

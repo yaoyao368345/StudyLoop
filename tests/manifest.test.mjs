@@ -126,6 +126,13 @@ test("manifest validation rejects malformed schema before checking resource file
       rejects((manifest) => {
         manifest.content_scripts[index].js = ["content/gemini_injector.js"];
       }, new RegExp(world + " missing script"));
+      const message = new RegExp("^" + world + " must load content/quiz_parser\\.js before");
+      rejects((manifest) => {
+        manifest.content_scripts[index].js.shift();
+      }, message);
+      rejects((manifest) => {
+        manifest.content_scripts[index].js.reverse();
+      }, message);
     }
   }
 
@@ -139,6 +146,8 @@ test("AC-01 enables origin fallback in both NotebookLM worlds without match_abou
   const entries = scripts.filter(({ matches }) => matches.includes("https://*.usercontent.goog/*"));
   assert.deepEqual(entries.map(({ world }) => world).sort(), ["ISOLATED", "MAIN"]);
   for (const entry of entries) {
+    const mainScript = entry.world === "MAIN" ? "content/nlm_interceptor.js" : "content/nlm_bridge.js";
+    assert.deepEqual(entry.js, ["content/quiz_parser.js", mainScript]);
     assert.ok(entry.matches.includes("https://notebooklm.google.com/*"));
     assert.ok(entry.matches.includes("https://notebook.google.com/*"));
     assert.equal(entry.all_frames, true);

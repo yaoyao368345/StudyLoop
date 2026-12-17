@@ -11,7 +11,11 @@
   - **对应 AC**：`AC-01`、`AC-07`
   - **验收命令**：`node scripts/verify.mjs`
 
-- [ ] **T02**: 抽离共享严格题库解析模块 `content/quiz_parser.js` 并重构 `content/nlm_interceptor.js`（零误报 + 全题型 + 握手重放）
+- [!] **T02**: 抽离共享严格题库解析模块 `content/quiz_parser.js` 并重构 `content/nlm_interceptor.js`（零误报 + 全题型 + 握手重放）
+  - **未解决 Blockers（第 5 轮审查达上限）**：
+    - `content/quiz_parser.js:340-345`：显式 `quiz.questions` 中所有题目均仅含 `question + options/choices`（无 `isCorrect`/`answer`/`explanation` 强信号）但带 `questionNumber` 与 `quizTotal` 时捕获 0 题。
+    - `content/quiz_parser.js:325-334`：父容器声明 `quizId: "A"`、数组中部分元素省略 `quizId` 继承父级而另一些显式声明 `quizId: "B"` 时，未按继承后 ID 拆分为两套题库。
+    - `content/quiz_parser.js:465-469`：`computeQuizSignature` 按数组物理下标采样，同一完整题库以 `[2,1]` 乱序传输时签名与 `[1,2]` 不同。
   - **目标**：
     1. 创建无外部依赖的浏览器共享模块 `content/quiz_parser.js`（挂载到 `globalThis.__NLM_QUIZ_PARSER__`），集中实现严格测验题库解析：
        - 杜绝主页面非测验对象误报（禁止仅凭 `{ title, text }` + 泛化 `hint`/`explanation` 误判；数组模式要求具备明确测验特征占比，单元素命中不足以放宽整数组）。
