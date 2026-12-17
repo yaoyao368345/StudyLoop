@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NotebookLM Quiz → Gemini 复盘桥接 (Firefox)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "自动捕获 NotebookLM Studio 测验题与作答结果，一键以附件形式发送到 Gemini 对应笔记本进行针对性复盘。",
   "browser_specific_settings": {
     "gecko": {
@@ -49,7 +49,7 @@
       ],
       "run_at": "document_start",
       "all_frames": true,
-      "match_about_blank": true,
+      "match_origin_as_fallback": true,
       "world": "MAIN"
     },
     {
@@ -66,7 +66,7 @@
       ],
       "run_at": "document_idle",
       "all_frames": true,
-      "match_about_blank": true,
+      "match_origin_as_fallback": true,
       "world": "ISOLATED"
     },
     {

@@ -2,7 +2,7 @@
 
 > 已结合 Advisor `after-plan` 审查结论调整顺序：先固化 manifest 与测试校验框架（T01），再抽离共享严格解析器与拦截器（T02），再前置完成后台跨帧消息路由与设置迁移（T03），最后完成 `nlm_bridge.js` 全题型错题检测与全链路端到端验证（T04）。
 
-- [ ] **T01**: 修复 `manifest.json` 沙箱 iframe 注入配置并建立自动化校验脚本 `scripts/verify.mjs` 与轻量测试夹具
+- [x] **T01**: 修复 `manifest.json` 沙箱 iframe 注入配置并建立自动化校验脚本 `scripts/verify.mjs` 与轻量测试夹具
   - **目标**：
     1. 在 `manifest.json` 中为 NotebookLM 与 `https://*.usercontent.goog/*` 的 `content_scripts` 启用 `"match_origin_as_fallback": true`（移除冲突的 `match_about_blank`），升级版本至 `0.3.0`；提前预留 `content/quiz_parser.js` 在 T02 引入（T01 保持 `manifest.json` 引用与现有文件严格一致，所有引用文件真实存在）。
     2. 创建 `scripts/verify.mjs`，依次执行：(a) `manifest.json` 合法性、必需权限、`match_origin_as_fallback` 与引用文件存在性校验；(b) 全量 `.js`/`.mjs` 语法检查（`node --check`）与单文件行数检查（`< 1000` 行）；(c) 运行 `node --test tests/*.test.mjs`。
