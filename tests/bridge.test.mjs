@@ -859,3 +859,65 @@ test("T04 AC-04 handles graded multi-select cards without flipping right answers
   assert.equal(q6.userChoice, "A. 蓝光 LED 压降约 3.0 V；B. 红光 LED 压降约 1.8 V");
   assert.equal(q6.correctAnswer, "A. 蓝光 LED 压降约 3.0 V；B. 红光 LED 压降约 1.8 V");
 });
+
+test("T04 AC-04 remaps shuffled DOM option letters to bank order and skips standalone multi-select badge line", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED与稳压管", 26);
+  // Bank order: A = 220 Ω (correct), B = 150 Ω, C = 330 Ω
+  quiz.questions[0] = {
+    question: "应选择多大阻值？",
+    questionType: "choice",
+    answerOptions: [
+      { text: "$220\\ \\Omega$", isCorrect: true },
+      { text: "$150\\ \\Omega$", isCorrect: false },
+      { text: "$330\\ \\Omega$", isCorrect: false }
+    ]
+  };
+  // Multi-select with separate-line 正确/不正确 badge
+  quiz.questions[5] = {
+    question: "下列说法正确的有哪些？",
+    questionType: "choice",
+    answerOptions: [
+      { text: "选项一", isCorrect: true },
+      { text: "选项二", isCorrect: true },
+      { text: "选项三", isCorrect: false }
+    ]
+  };
+  await capture(tab.top, quiz);
+  // DOM shuffled: A = 150 Ω, B = 220 Ω (chosen), C = 330 Ω
+  const child = tab.addFrame(1, `
+    <div class="quiz-card">
+      <div>1/26</div>
+      <div>应选择多大阻值？</div>
+      <div class="opts">
+        <div>A. 150 Ω<div>偏小。</div></div>
+        <div>B. 220 Ω<span class="google-symbols">check</span><span>答对了</span></div>
+        <div>C. 330 Ω<div>偏大。</div></div>
+      </div>
+    </div>`);
+  child.runScript(bridge);
+  await tab.scan();
+  const q1 = (await tab.session()).questions[0];
+  assert.equal(q1.isCorrect, true);
+  assert.equal(q1.userChoice, "A. 220 Ω");
+  assert.equal(q1.correctAnswer, "A. 220 Ω");
+
+  // Multi-select where 正确/不正确 is in its own <div> line and options are shuffled
+  child.document.body.innerHTML = `
+    <div class="quiz-card">
+      <div>6/26</div>
+      <div>下列说法正确的有哪些？</div>
+      <div class="opts">
+        <div role="checkbox" aria-checked="true"><div>正确</div><div>选项二</div><div>解析二</div></div>
+        <div role="checkbox" aria-checked="false"><div>不正确</div><div>选项三</div><div>解析三</div></div>
+        <div role="checkbox" aria-checked="true"><div>正确</div><div>选项一</div><div>解析一</div></div>
+      </div>
+      <div class="feedback">✓ 答对了</div>
+    </div>`;
+  await tab.scan();
+  const q6 = (await tab.session()).questions[5];
+  assert.equal(q6.isCorrect, true);
+  assert.equal(q6.userChoice, "B. 选项二；A. 选项一");
+  assert.equal(q6.correctAnswer, "A. 选项一；B. 选项二");
+});

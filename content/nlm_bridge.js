@@ -92,6 +92,15 @@
     return null;
   }
 
+  function remapChoiceAnswer(answer, options) {
+    if (!answer || !options?.length) return answer;
+    return answer.split("；").map((part) => {
+      const text = stripOptionPrefix(part);
+      const exact = choiceOptionKey(text) ? options.filter((opt) => choiceOptionKey(opt.text) === choiceOptionKey(text)) : [];
+      return exact.length === 1 ? `${exact[0].label}. ${text}` : part;
+    }).join("；");
+  }
+
   function upsertQuestion(incoming, source, verifyDomCard) {
     let question = findQuestion(incoming, state.questions);
     if (verifyDomCard && !cardMatchesQuestion(incoming, question)) {
@@ -122,9 +131,13 @@
       question.options = source === "dom"
         ? incoming.options.map(({ label, text, isCorrect }) => ({ label, text, isCorrect }))
         : incoming.options;
+      if (source !== "dom" && question.userChoice) question.userChoice = remapChoiceAnswer(question.userChoice, question.options);
     }
-    if (incoming.correctAnswer && (!question.correctAnswer || typeof incoming.isCorrect === "boolean")) {
-      question.correctAnswer = incoming.correctAnswer;
+    const remap = source === "dom" && question.questionType === "choice" && question.options.length > 0;
+    const incomingCorrect = remap ? remapChoiceAnswer(incoming.correctAnswer, question.options) : incoming.correctAnswer;
+    const incomingUser = remap ? remapChoiceAnswer(incoming.userChoice, question.options) : incoming.userChoice;
+    if (incomingCorrect && (!question.correctAnswer || typeof incoming.isCorrect === "boolean")) {
+      question.correctAnswer = incomingCorrect;
     }
     if (incoming.explanation && (!question.explanation || typeof incoming.isCorrect === "boolean")) {
       question.explanation = incoming.explanation;
@@ -133,9 +146,9 @@
 
     if (typeof incoming.isCorrect === "boolean") {
       question.isCorrect = incoming.isCorrect;
-      question.userChoice = incoming.userChoice || question.userChoice;
-    } else if ((question.isCorrect === null || !question.userChoice) && incoming.userChoice) {
-      question.userChoice = incoming.userChoice;
+      question.userChoice = incomingUser || question.userChoice;
+    } else if ((question.isCorrect === null || !question.userChoice) && incomingUser) {
+      question.userChoice = incomingUser;
     }
     if (question.isCorrect === null && question.userChoice && question.correctAnswer &&
         (incoming.inferChoice || question.choiceClicked)) {
@@ -411,7 +424,8 @@
     const signals = elementSignals(el, text);
     const wrong = feedback.wrong || signals.wrong;
     const right = !wrong && (feedback.right || feedback.answerMarked || signals.right);
-    return { el, label, text, lead: lead || text, feedback, wrong, right, marked: optionPrefix.test(body) || wrong || right };
+    const cleanLines = bodyLines.map(normalizeText).filter(Boolean);
+    return { el, label, text, lead: lead || text, bodyLines: cleanLines, feedback, wrong, right, marked: optionPrefix.test(body) || wrong || right };
   }
 
   function getOptionGroup(root) {
@@ -495,10 +509,11 @@
     const rawCandidates = options.map((option) => {
       const { el } = option;
       const iconNames = [...el.querySelectorAll(icons)].map((n) => normalizeText(n.textContent)).join(" ");
+      const deepControls = queryAllDeep('input[type="checkbox" i], input[type="radio" i], [role="checkbox"], [role="radio"]', el);
       const selected = ["aria-checked", "aria-pressed", "aria-selected"].some((name) => el.getAttribute(name) === "true") ||
         (el.hasAttribute("data-selected") && el.getAttribute("data-selected") !== "false") ||
         el.getAttribute("data-state") === "selected" || /\b(?:selected|chosen|checked)\b/i.test(el.getAttribute("class") || "") ||
-        Boolean(el.checked || el.querySelector?.('input[type="checkbox"]:checked, input[type="radio"]:checked, [role="checkbox"][aria-checked="true"], [role="radio"][aria-checked="true"]')) ||
+        Boolean(el.checked || deepControls.some((c) => c.checked || c.getAttribute("aria-checked") === "true")) ||
         /\b(?:check_box|radio_button_checked)\b/i.test(iconNames);
       return { ...option, selected, hasBoxIcon: /\bcheck_box(?:_outline_blank)?\b/i.test(iconNames) };
     });
@@ -510,9 +525,13 @@
       rawCandidates.filter((o) => o.selected).length > 1 ||
       rawCandidates.filter((o) => /^(?:正确|不正确)\s+(?=\S)/.test(o.text)).length >= 2
     );
-    const candidates = isMulti ? rawCandidates.map((o) => ({
-      ...o, text: o.text.replace(multiBadge, ""), lead: (o.lead || o.text).replace(multiBadge, "")
-    })) : rawCandidates;
+    const badgeOnly = /^(?:正确|不正确|Correct|Incorrect)$/i;
+    const candidates = isMulti ? rawCandidates.map((o) => {
+      const lines = (o.bodyLines || []).filter((line, i, arr) => !(i === 0 && arr.length > 1 && badgeOnly.test(line)));
+      const lead = (lines[0] ? stripOptionPrefix(lines[0]) : o.lead || o.text).replace(multiBadge, "");
+      const text = stripOptionPrefix(lines.join(" ") || o.text).replace(multiBadge, "");
+      return { ...o, text: text || o.text, lead: lead || text || o.lead };
+    }) : rawCandidates;
     const answer = (option) => option ? `${option.label}. ${option.text}` : "";
     const selected = candidates.filter((option) => option.selected);
     const mappedOptions = candidates.map(({ label, text, lead, right, wrong }) => ({
@@ -522,19 +541,26 @@
       const cardFb = feedbackFrom(card.feedback, true);
       const wrong = cardFb.wrong || hasWrongFeedbackBox(card.card, [group]);
       const right = !wrong && cardFb.right;
+      const multiAnswer = (o) => `${o.label}. ${o.lead || o.text}`;
       const correctList = candidates.filter((o) => o.right && !o.wrong);
       const correctAnswer = (correctList.length && correctList.length >= bankCorrectCount
-        ? correctList.map(answer).join("；") : "") || cardFb.correctAnswer;
+        ? correctList.map(multiAnswer).join("；") : "") || cardFb.correctAnswer;
+      const optMeta = selected.length ? undefined : candidates.slice(0, 2).map((o) => ({
+        tag: o.el.localName, cls: (o.el.getAttribute("class") || "").slice(0, 40),
+        aria: o.el.getAttribute("aria-checked") || o.el.getAttribute("aria-label")?.slice(0, 20),
+        icons: [...o.el.querySelectorAll(icons)].map((i) => normalizeText(i.textContent)).filter(Boolean)
+      }));
       return {
         question: card.question, questionType: "choice", multi: true,
         questionNumber: card.progress?.questionNumber ?? null, quizTotal: card.progress?.quizTotal ?? null,
         options: mappedOptions,
-        userChoice: selected.map(answer).join("；"),
+        userChoice: selected.map(multiAnswer).join("；"),
         correctAnswer,
         isCorrect: wrong ? false : right ? true : null,
         inferChoice: false,
         explanation: cardFb.explanation || "",
-        cardFeedback: normalizeText(card.feedback).slice(0, 80)
+        cardFeedback: normalizeText(card.feedback).slice(0, 80),
+        optMeta
       };
     }
     const feedback = feedbackFrom(card.feedback);
@@ -746,6 +772,7 @@
           type: question.questionType, multi: question.multi || undefined, num: question.questionNumber,
           total: question.quizTotal, isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 50),
           cardFb: question.multi ? question.cardFeedback : undefined,
+          optMeta: question.multi ? question.optMeta : undefined,
           domStemKey: canonicalStemKey(question.question).slice(0, 80),
           domOpts: rejected ? question.options?.map((o) => `${o.label}:${(o.lead || o.text).slice(0, 24)}`) : undefined
         },
