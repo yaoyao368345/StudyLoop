@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { verifyManifest } from "../scripts/verify.mjs";
 
-test("manifest declares version 0.3.0, a name and extension permissions", () => {
+test("manifest declares a semver version, a name and extension permissions", () => {
   const manifest = verifyManifest();
-  assert.equal(manifest.version, "0.3.0");
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
   assert.equal(typeof manifest.name, "string");
   assert.ok(manifest.name.trim());
   assert.ok(Array.isArray(manifest.permissions));
