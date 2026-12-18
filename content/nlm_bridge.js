@@ -99,7 +99,8 @@
   }
 
   function cardMatchesQuestion(card, question) {
-    if (!question || (card.questionType === "choice") !== (question.questionType === "choice") ||
+    if (!question || (card.questionType !== "summary" &&
+        (card.questionType === "choice") !== (question.questionType === "choice")) ||
         !sameStem(card.question, question.question)) return false;
     if ((card.options?.length ?? 0) < 2 || (question.options?.length ?? 0) < 2) return true;
     const left = new Set(card.options.map(({ text }) => choiceOptionKey(text)).filter(Boolean));
@@ -279,7 +280,7 @@
     return pendingSave;
   }
 
-  const icons = "mat-icon, .material-icons, .material-symbols-outlined, svg";
+  const icons = 'mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .google-symbols, [class*="google-symbol" i], [class*="material-symbol" i], svg';
   const noise = `${icons}, .katex-mathml, annotation, script, style`;
   const optionControls = 'button, [role="button"], [role="radio"], [role="option"]';
   const ariaGroups = '[role="radiogroup"], [role="listbox"]';
@@ -317,7 +318,7 @@
     return results;
   }
 
-  function textWithLines(el, excluded = [], separateOptionFeedback = false) {
+  function textWithLines(el, excluded = [], separateOptionFeedback = false, keepButtons = false) {
     const clone = el.cloneNode(true);
     if (excluded.length) {
       const originals = el.querySelectorAll("*");
@@ -327,8 +328,13 @@
       });
     }
     clone.querySelectorAll(noise).forEach((node) => node.remove());
+    clone.querySelectorAll('[aria-hidden="true"]').forEach((node) => {
+      if (/^(?:more_vert|more_horiz|close|cancel|check|check_circle|done|edit|expand_more|expand_less|chevron_right|chevron_left|thumb_up|thumb_down|share|open_in_new|fullscreen|flag|lightbulb|help|info)$/i.test(normalizeText(node.textContent))) {
+        node.remove();
+      }
+    });
     clone.querySelectorAll(blankInputs).forEach((node) => node.replaceWith(" ____ "));
-    clone.querySelectorAll(`${textEntries}, button, [role="button"]`).forEach((node) => node.remove());
+    clone.querySelectorAll(keepButtons ? textEntries : `${textEntries}, button, [role="button"]`).forEach((node) => node.remove());
     if (separateOptionFeedback) {
       clone.querySelectorAll("span, small, em, strong, b, label").forEach((node) => {
         if (optionFeedbackLine.test(normalizeText(node.textContent))) {
@@ -665,28 +671,77 @@
       });
   }
 
+  function scanSummaryPage(root) {
+    const body = root.body ?? root;
+    const raw = textWithLines(body, [], false, true);
+    const scoreMatch = raw.match(/(?:您的得分|你的得分|\bYour score\b)[\s:：]*(\d{1,3})\s*\/\s*(\d{1,3})/i);
+    if (!scoreMatch) return null;
+    const quizTotal = Number(scoreMatch[2]);
+    const results = [];
+    let section = null;
+    const lines = raw.split("\n");
+    for (const line of lines) {
+      if (/^(?:答错|错误|\bIncorrect\b|\bWrong\b)\s*(?:[（(]\s*\d+\s*[)）])?$/i.test(line)) { section = false; continue; }
+      if (/^(?:答对|正确|\bCorrect\b)\s*(?:[（(]\s*\d+\s*[)）])?$/i.test(line)) { section = true; continue; }
+      if (/^(?:跳过|未作答|\bSkipped\b|\bUnanswered\b)\s*(?:[（(]\s*\d+\s*[)）])?$/i.test(line)) { section = null; continue; }
+      if (section === null) continue;
+      const itemMatch = line.match(/^(\d{1,3})[.、)）:]\s*(.{4,})$/);
+      if (!itemMatch) continue;
+      const questionNumber = Number(itemMatch[1]);
+      if (questionNumber < 1 || questionNumber > quizTotal) continue;
+      const stem = normalizeText(itemMatch[2]);
+      results.push({
+        question: stem, questionType: "summary",
+        questionNumber, quizTotal, userChoice: "", correctAnswer: "", explanation: "",
+        isCorrect: section
+      });
+    }
+    return results.length > 0 ? results : [];
+  }
+
   function scanQuizDom(force = false) {
     sendHeartbeat(force);
     scanEmbeddedData();
+    const summary = scanSummaryPage(document);
+    if (summary !== null) {
+      if (force) {
+        console.info("[NLM-Quiz-Bridge] summary scan:", JSON.stringify({
+          url: location.href, count: summary.length,
+          wrong: summary.filter((q) => q.isCorrect === false).length,
+          right: summary.filter((q) => q.isCorrect === true).length
+        }));
+      }
+      const valid = summary.filter((q) => !frameBank ||
+        cardMatchesQuestion(q, findQuestion(q, frameBank.questions)));
+      if (valid.length) void relayQuestions({ questions: valid, source: "dom", quizSignature: frameBank?.quizSignature });
+      return;
+    }
     const question = scanWritten(document) ?? scanChoice(document) ?? scanGradedWritten(document);
+    const matched = question && frameBank ? findQuestion(question, frameBank.questions) : null;
+    const rejected = Boolean(question && frameBank &&
+      ((question.quizTotal != null && question.quizTotal !== frameBank.quizTotal) ||
+        !cardMatchesQuestion(question, matched)));
     if (force) {
-      const matched = question && frameBank ? findQuestion(question, frameBank.questions) : null;
-      console.info("[NLM-Quiz-Bridge] subframe scan:", {
+      console.info("[NLM-Quiz-Bridge] subframe scan: " + JSON.stringify({
         url: location.href,
         hasProgress: Boolean(detectProgressBadge(document)),
         hasFrameBank: Boolean(frameBank),
+        frameBankTotal: frameBank?.quizTotal ?? null,
+        rejected,
         found: question ? {
           type: question.questionType, num: question.questionNumber, total: question.quizTotal,
           isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 40),
-          stem: question.question?.slice(0, 60)
+          domStemKey: canonicalStemKey(question.question).slice(0, 80),
+          domOpts: question.options?.map((o) => `${o.label}:${choiceOptionKey(o.text)}`) ?? []
         } : null,
-        bankStem: matched?.question?.slice(0, 60) || null,
-        bodySample: normalizeText(document.body?.textContent).slice(0, 120)
-      });
+        bank: matched ? {
+          type: matched.questionType, num: matched.questionNumber,
+          bankStemKey: canonicalStemKey(matched.question).slice(0, 80),
+          bankOpts: matched.options?.map((o) => `${o.label}:${choiceOptionKey(o.text)}`) ?? []
+        } : null
+      }));
     }
-    if (!question) return;
-    if (frameBank && ((question.quizTotal != null && question.quizTotal !== frameBank.quizTotal) ||
-        !cardMatchesQuestion(question, findQuestion(question, frameBank.questions)))) return;
+    if (!question || rejected) return;
     void relayQuestions({ questions: [question], source: "dom", quizSignature: frameBank?.quizSignature });
   }
 

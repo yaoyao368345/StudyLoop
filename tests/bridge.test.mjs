@@ -651,3 +651,64 @@ test("T04 AC-04 captures graded short-answer card with '您的回答' and case-i
   assert.match(q7.correctAnswer, /伏安特性呈现指数曲线/);
   assert.match(q7.explanation, /伏安特性极其陡峭/);
 });
+
+test("T04 AC-04 strips google-symbols icons (more_vert/close/check) and matches real 3/26 blob card", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED与稳压管", 26);
+  quiz.questions[2] = {
+    question: "在 $9\\ \\text{V}$ 电源下点亮一颗蓝光 LED（$V_f = 3.0\\ \\text{V}$），要求电流为 $10\\ \\text{mA}$。",
+    questionType: "choice",
+    answerOptions: [
+      { text: "约 $90.0\\ \\text{mW}$", isCorrect: false },
+      { text: "约 $52.9\\ \\text{mW}$", isCorrect: true },
+      { text: "约 $60.0\\ \\text{mW}$", isCorrect: false }
+    ]
+  };
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, `
+    <div class="quiz-card">
+      <div><span>3/26</span><span class="google-symbols" aria-hidden="true">more_vert</span></div>
+      <div>在 9 V 电源下点亮一颗蓝光 LED（Vf=3.0 V），要求电流为 10 mA。</div>
+      <div class="opts">
+        <div>A.约 90.0 mW<span class="google-symbols" aria-hidden="true">close</span><span>不太对</span><div>这是误将电源电压全压计算出的总功率。</div></div>
+        <div>B.约 52.9 mW<span class="google-symbols" aria-hidden="true">check</span><span>正确答案</span><div>理论计算约 52.9 mW。</div></div>
+        <div>C.约 60.0 mW</div>
+      </div>
+    </div>`);
+  child.runScript(bridge);
+  const result = await tab.scan();
+  assert.equal(result.total, 26);
+  assert.equal(result.wrong, 1);
+  const q3 = (await tab.session()).questions[2];
+  assert.equal(q3.isCorrect, false);
+  assert.equal(q3.userChoice, "A. 约 90.0 mW");
+  assert.equal(q3.correctAnswer, "B. 约 52.9 mW");
+});
+
+test("T04 AC-04 batch-captures all wrong and right items from the summary page", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED测验", 26);
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, `
+    <div class="summary">
+      <div>您的得分 19/26 (73%)</div>
+      <div>查看 <button>答对(19)</button><button>答错(7)</button><button>跳过(0)</button></div>
+      <div>答错 (7)</div>
+      <button>3.LED测验第 3 题</button>
+      <button>4.LED测验第 4 题</button>
+      <button>7.LED测验第 7 题</button>
+      <div>答对 (19)</div>
+      <button>1.LED测验第 1 题</button>
+    </div>`);
+  child.runScript(bridge);
+  const result = await tab.scan();
+  assert.equal(result.total, 26);
+  assert.equal(result.wrong, 3);
+  const qs = (await tab.session()).questions;
+  assert.equal(qs[0].isCorrect, true);
+  assert.equal(qs[2].isCorrect, false);
+  assert.equal(qs[3].isCorrect, false);
+  assert.equal(qs[6].isCorrect, false);
+});
