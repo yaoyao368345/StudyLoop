@@ -740,3 +740,32 @@ test("T04 AC-04 captures graded fill-in-the-blank card without input (问题4:, 
   assert.equal(q4.isCorrect, false);
   assert.equal(q4.correctAnswer, "1.3");
 });
+
+test("T04 AC-04 handles KaTeX fraction (annotation and reversed .mfrac .vlist) on Q22", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("稳压测验", 26);
+  quiz.questions[21] = {
+    question: "在稳压二极管限流电阻计算公式 $R = \\frac{V_{in}-V_Z}{I_Z+I_L}$ 中，字母符号 $I_L$ 代表的是负载所需的 ____ 电流。",
+    type: "fill_in_blank",
+    acceptedAnswers: ["最大"]
+  };
+  await capture(tab.top, quiz);
+  // Case A: KaTeX output:"html" where .mfrac .vlist renders denominator before numerator
+  const child = tab.addFrame(1, `
+    <div class="quiz-card">
+      <div>22/26</div>
+      <div>
+        <div>问题22:在稳压二极管限流电阻计算公式 <span class="katex"><span class="katex-html">R=<span class="mfrac"><span class="vlist"><span>Iz+IL</span><span></span><span>Vin-Vz</span></span></span></span></span> 中，字母符号 IL 代表的是负载所需的 最小 电流。</div>
+        <div>AI会在测验结束时对此类问题进行评分</div>
+        <div><span class="google-symbols">close</span>不太对<div>正确答案是：最大。</div></div>
+      </div>
+    </div>`);
+  child.runScript(bridge);
+  const result = await tab.scan();
+  assert.equal(result.total, 26);
+  assert.equal(result.wrong, 1);
+  const q22 = (await tab.session()).questions[21];
+  assert.equal(q22.isCorrect, false);
+  assert.equal(q22.correctAnswer, "最大");
+});

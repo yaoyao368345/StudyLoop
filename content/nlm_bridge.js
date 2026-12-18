@@ -348,6 +348,13 @@
         if (excluded.includes(node)) copies[index].remove();
       });
     }
+    clone.querySelectorAll(".katex").forEach((node) => {
+      const tex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+      if (tex) node.replaceWith(tex);
+    });
+    clone.querySelectorAll(".mfrac .vlist").forEach((vlist) => {
+      [...vlist.children].reverse().forEach((child) => vlist.appendChild(child));
+    });
     clone.querySelectorAll(noise).forEach((node) => node.remove());
     clone.querySelectorAll('[aria-hidden="true"]').forEach((node) => {
       if (/^(?:more_vert|more_horiz|close|cancel|check|check_circle|done|edit|expand_more|expand_less|chevron_right|chevron_left|thumb_up|thumb_down|share|open_in_new|fullscreen|flag|lightbulb|help|info)$/i.test(normalizeText(node.textContent))) {
