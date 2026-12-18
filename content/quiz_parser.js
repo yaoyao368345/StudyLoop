@@ -233,17 +233,17 @@
 
     const hasBlank = hasBlankField || getParts(fields).some(isBlankPart) || isBlankPart(question) ||
       acceptedKeys.some((key) => readAnswer(fields[key]));
-    const correct = isChoice ? options.find((option) => option.isCorrect === true) : null;
+    const corrects = isChoice ? options.filter((option) => option.isCorrect === true) : [];
     return {
       questionNumber: positiveInteger(questionNumber) ? questionNumber : readPositiveInteger(fields, numberKeys),
       quizTotal: readPositiveInteger(fields, totalKeys),
       questionType: isChoice ? "choice" : answerType || (hasBlank ? "fill_in_blank" : "short_answer"),
       question,
       options: isChoice ? options : [],
-      correctAnswer: correct ? correct.label + ". " + correct.text :
+      correctAnswer: corrects.length ? corrects.map((option) => option.label + ". " + option.text).join("；") :
         isChoice ? choiceAnswer : getAnswer(fields),
       hint: readText(fields, ["hint"]),
-      explanation: readText(fields, explanationKeys) || correct?.rationale || readText(fields, ["feedback"])
+      explanation: readText(fields, explanationKeys) || corrects[0]?.rationale || readText(fields, ["feedback"])
     };
   }
 
@@ -469,6 +469,108 @@
     return total + ":" + (hash >>> 0).toString(16).padStart(8, "0");
   }
 
+  const latexSymbols = {
+    sqrt: "√", times: "×", div: "÷", pm: "±", mp: "∓", leq: "≤", le: "≤", geq: "≥", ge: "≥",
+    neq: "≠", ne: "≠", approx: "≈", infty: "∞", circ: "°", degree: "°", cdot: "·",
+    Omega: "Ω", omega: "ω", mu: "μ", Delta: "Δ", delta: "δ", pi: "π", alpha: "α", beta: "β",
+    gamma: "γ", theta: "θ", lambda: "λ", sigma: "σ", Sigma: "Σ", phi: "φ"
+  };
+  const latexFunctions = /^(?:sin|cos|tan|log|ln)$/;
+  const latexFormatting = /^(?:d?frac|tfrac|text|mathrm|mathbf|mathit|mathsf|mathbb|textbf|textit|operatorname|left|right|displaystyle|textstyle|quad|qquad)$/;
+  const latexSyntax = /[$]|\\[a-z]+/i;
+
+  function normalizeMath(text) {
+    return normalizeText(text).normalize("NFKC").replace(/[−–—]/g, "-")
+      .replace(/\\([a-z]+)|\\([,;:! ])/gi, (match, command) => {
+        if (!command || latexFormatting.test(command)) return "";
+        if (latexFunctions.test(command)) return command;
+        return Object.hasOwn(latexSymbols, command) ? latexSymbols[command] : match;
+      });
+  }
+
+  function canonicalStemKey(text) {
+    return normalizeMath(text)
+      .replace(/^(?:(?:第\s*\d+\s*题|问题\s*\d+|Question\s+\d+\b)\s*[:.、)-]?\s*|\d+[.、)）:]\s*)/i, "")
+      .replace(/[（(]\s*(?:简答题|单选题|多选题|填空题|选择题|判断题|问答题)\s*[)）]/g, "")
+      .replace(/_{2,}|\[blank\]|\{\{blank\}\}/gi, "")
+      .replace(/(?<!\d)\.|\.(?!\d)/g, "")
+      .replace(/[^\p{L}\p{N}\p{M}+\-=.√×÷±∓≤≥≠≈∞°/·%<>]/gu, "")
+      .toLowerCase();
+  }
+
+  function matchesBlankTemplate(template, candidate) {
+    if (!/(?:_{2,}|\[blank\]|\{\{blank\}\})/i.test(template)) return false;
+    const parts = template.split(/(?:_{2,}|\[blank\]|\{\{blank\}\})/gi).map(canonicalStemKey).filter(Boolean);
+    if (!parts.length) return false;
+    const target = canonicalStemKey(candidate);
+    if (!target.startsWith(parts[0])) return false;
+    let pos = parts[0].length;
+    for (let i = 1; i < parts.length; i += 1) {
+      const idx = target.indexOf(parts[i], pos);
+      if (idx < 0) return false;
+      pos = idx + parts[i].length;
+    }
+    return parts.length === 1 || target.endsWith(parts[parts.length - 1]);
+  }
+
+  function choiceOptionKey(text) {
+    return normalizeMath(text).replace(/[\s${}_\u200b]/g, "").toLowerCase();
+  }
+
+  function sameStem(a, b) {
+    const first = canonicalStemKey(a);
+    const second = canonicalStemKey(b);
+    if (!first || !second) return false;
+    if (first === second) return true;
+    if (matchesBlankTemplate(b, a) || matchesBlankTemplate(a, b)) return true;
+    // Fractions and multiplication can differ in separators between LaTeX and DOM text.
+    return latexSyntax.test(a) !== latexSyntax.test(b) &&
+      first.replace(/[/·]/g, "") === second.replace(/[/·]/g, "");
+  }
+
+  function optionKeyMatches(dom, bank) {
+    if (dom.key === bank.key || dom.lead === bank.key) return true;
+    if (bank.rationale && dom.key.startsWith(bank.key)) {
+      const hint = bank.rationale.slice(0, Math.min(8, bank.rationale.length));
+      if (hint && dom.key.slice(bank.key.length).startsWith(hint)) return true;
+    }
+    return false;
+  }
+
+  function cardMatchesQuestion(card, question) {
+    if (!question || (card.questionType !== "summary" &&
+        (card.questionType === "choice") !== (question.questionType === "choice"))) return false;
+    const stemOk = sameStem(card.question, question.question) ||
+      (card.questionType === "summary" && /(?:…|\.\.\.)\s*$/.test(card.question) &&
+        canonicalStemKey(card.question).length >= 10 &&
+        canonicalStemKey(question.question).startsWith(canonicalStemKey(card.question)));
+    if (!stemOk) return false;
+    if ((card.options?.length ?? 0) < 2 || (question.options?.length ?? 0) < 2) return true;
+    const bankOpts = question.options.map((opt) => ({
+      key: choiceOptionKey(opt.text), rationale: choiceOptionKey(opt.rationale || "")
+    })).filter((opt) => opt.key);
+    const domOpts = card.options.map((opt) => ({
+      key: choiceOptionKey(opt.text), lead: choiceOptionKey(opt.lead || opt.text)
+    })).filter((opt) => opt.key);
+    const used = new Set();
+    let common = 0;
+    for (const bank of bankOpts) {
+      const idx = domOpts.findIndex((dom, i) => !used.has(i) && optionKeyMatches(dom, bank));
+      if (idx >= 0) { used.add(idx); common += 1; }
+    }
+    return common >= 2 && common / Math.max(card.options.length, question.options.length) >= 0.6;
+  }
+
+  function findQuestion(incoming, questions) {
+    if (incoming.questionNumber != null) {
+      const match = questions.find((q) => q.questionNumber === incoming.questionNumber);
+      if (match) return match;
+    }
+    // Identical stems can occur at distinct positions in the same bank.
+    return questions.find((q) => (q.questionNumber == null || incoming.questionNumber == null) &&
+      sameStem(incoming.question, q.question));
+  }
+
   globalThis.__NLM_QUIZ_PARSER__ = Object.freeze({
     looksLikeQuizPayload,
     extractQuizBanksFromAny,
@@ -479,6 +581,14 @@
     computeQuizSignature,
     dedupeQuestions,
     normalizeText,
-    makeFuzzyKey
+    makeFuzzyKey,
+    latexSyntax,
+    normalizeMath,
+    canonicalStemKey,
+    matchesBlankTemplate,
+    choiceOptionKey,
+    sameStem,
+    cardMatchesQuestion,
+    findQuestion
   });
 })();

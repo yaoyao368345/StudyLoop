@@ -169,3 +169,69 @@ test("crawler shows helpful toast when no quiz iframe is open", async (t) => {
   assert.match(tab.toast(), /未检测到活跃测验页面/);
   assert.equal(tab.crawlBtn().textContent, "遍历全部");
 });
+
+test("crawler scans both 答错 and 答对 summary tabs and preserves verdict when card lacks explicit grade", async (t) => {
+  const tab = setupTab(t);
+  const child = tab.addFrame(1);
+  let view = "summary";
+  let filter = "wrong";
+  function render() {
+    if (view === "summary") {
+      child.document.body.innerHTML = `
+        <div>
+          <div>您的得分 1/2 (50%)</div>
+          <button id="review">查看</button>
+          <button id="tab-right" role="tab" aria-selected="${filter === "right"}">答对 (1)</button>
+          <button id="tab-wrong" role="tab" aria-selected="${filter === "wrong"}">答错 (1)</button>
+          <button id="tab-skip" role="tab" aria-selected="false">跳过 (0)</button>
+          <div>${filter === "right" ? "答对 (1)" : "答错 (1)"}</div>
+          <button class="item">${filter === "right" ? "1.多选题第一题？" : "2.多选题第二题？"}</button>
+        </div>`;
+      child.document.querySelector("#tab-right").onclick = () => { filter = "right"; render(); };
+      child.document.querySelector("#tab-wrong").onclick = () => { filter = "wrong"; render(); };
+      child.document.querySelector("#review").onclick = () => { view = 1; render(); };
+    } else if (view === 1) {
+      child.document.body.innerHTML = `
+        <div class="card">
+          <div>1/2</div>
+          <div>多选题第一题？</div>
+          <div>
+            <div role="checkbox" aria-checked="true">正确 选项甲</div>
+            <div role="checkbox" aria-checked="true">正确 选项乙</div>
+            <div role="checkbox" aria-checked="false" aria-label="不正确 选项丙">不正确 选项丙</div>
+          </div>
+          <button id="next">下一个</button>
+          <button id="sum">摘要</button>
+        </div>`;
+      child.document.querySelector("#next").onclick = () => { view = 2; render(); };
+      child.document.querySelector("#sum").onclick = () => { view = "summary"; render(); };
+    } else {
+      child.document.body.innerHTML = `
+        <div class="card">
+          <div>2/2</div>
+          <div>多选题第二题？</div>
+          <div>
+            <div role="checkbox" aria-checked="true">正确 选项甲</div>
+            <div role="checkbox" aria-checked="false">不正确 选项乙</div>
+          </div>
+          <button id="next" disabled>下一个</button>
+          <button id="sum">摘要</button>
+        </div>`;
+      child.document.querySelector("#sum").onclick = () => { view = "summary"; render(); };
+    }
+  }
+  render();
+  child.runScript(bridge);
+
+  tab.crawlBtn().click();
+  for (let i = 0; i < 40; i += 1) {
+    await setTimeout(120);
+    if (tab.toast().includes("遍历完成")) break;
+  }
+  assert.match(tab.toast(), /遍历完成/);
+  const session = await tab.session();
+  assert.equal(session.questions[0].isCorrect, true);
+  assert.equal(session.questions[0].userChoice, "A. 选项甲；B. 选项乙");
+  assert.equal(session.questions[1].isCorrect, false);
+  assert.equal(session.questions[1].userChoice, "A. 选项甲");
+});

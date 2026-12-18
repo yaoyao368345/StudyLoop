@@ -769,3 +769,93 @@ test("T04 AC-04 handles KaTeX fraction (annotation and reversed .mfrac .vlist) o
   assert.equal(q22.isCorrect, false);
   assert.equal(q22.correctAnswer, "最大");
 });
+
+test("T04 AC-04 accepts graded choice cards when unselected options carry plain rationale lines", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED与稳压管", 26);
+  quiz.questions[0] = {
+    question: "使用 $5\\ \\text{V}$ 电源驱动绿光 LED，应选择多大阻值？",
+    questionType: "choice",
+    answerOptions: [
+      { text: "$150\\ \\Omega$", isCorrect: false, rationale: "阻值偏小会导致电流超过 15 mA。" },
+      { text: "$220\\ \\Omega$", isCorrect: true, rationale: "计算得 200 Ω，往大取 E12 为 220 Ω。" },
+      { text: "$330\\ \\Omega$", isCorrect: false, rationale: "阻值偏大，亮度会降低。" },
+      { text: "$1\\ \\text{k}\\Omega$", isCorrect: false, rationale: "电流过小，LED 几乎不亮。" }
+    ]
+  };
+  quiz.questions[1] = {
+    question: "选择正确数值",
+    questionType: "choice",
+    answerOptions: [
+      { text: "1", isCorrect: true },
+      { text: "2", isCorrect: false },
+      { text: "3", isCorrect: false }
+    ]
+  };
+  await capture(tab.top, quiz);
+  // 3/4 unselected options have plain rationale divs with NO 不太对/正确答案 header.
+  const child = tab.addFrame(1, `
+    <div class="quiz-card">
+      <div>1/26</div>
+      <div>使用 5 V 电源驱动绿光 LED，应选择多大阻值？</div>
+      <div class="opts">
+        <div>A. 150 Ω<div>阻值偏小会导致电流超过 15 mA。</div></div>
+        <div>B. 220 Ω<span class="google-symbols">check</span><span>答对了</span><div>计算得 200 Ω，往大取 E12 为 220 Ω。</div></div>
+        <div>C. 330 Ω<span>阻值偏大，亮度会降低。</span></div>
+        <div>D. 1 kΩ<div>电流过小，LED 几乎不亮。</div></div>
+      </div>
+    </div>`);
+  child.runScript(bridge);
+  await tab.scan();
+  const q1 = (await tab.session()).questions[0];
+  assert.equal(q1.isCorrect, true);
+  assert.equal(q1.userChoice, "B. 220 Ω");
+  // Prefix without matching rationale/newline must NOT match "10" to "1".
+  child.document.body.innerHTML = `
+    <div class="quiz-card">
+      <div>2/26</div>
+      <div>选择正确数值</div>
+      <div class="opts">
+        <div>A. 10<span class="google-symbols">check</span><span>答对了</span></div>
+        <div>B. 20</div>
+        <div>C. 30</div>
+      </div>
+    </div>`;
+  await tab.scan();
+  assert.equal((await tab.session()).questions[1].isCorrect, null);
+});
+
+test("T04 AC-04 handles graded multi-select cards without flipping right answers via '不正确' distractor badge", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED与稳压管", 26);
+  quiz.questions[5] = {
+    question: "关于 LED 的发光特性，下列说法正确的有哪些？",
+    questionType: "choice",
+    answerOptions: [
+      { text: "蓝光 LED 压降约 3.0 V", isCorrect: true },
+      { text: "红光 LED 压降约 1.8 V", isCorrect: true },
+      { text: "红光压降高于蓝光压降", isCorrect: false }
+    ]
+  };
+  await capture(tab.top, quiz);
+  assert.equal((await tab.session()).questions[5].correctAnswer, "A. 蓝光 LED 压降约 3.0 V；B. 红光 LED 压降约 1.8 V");
+  const child = tab.addFrame(1, `
+    <div class="quiz-card">
+      <div>6/26</div>
+      <div>关于 LED 的发光特性，下列说法正确的有哪些？</div>
+      <div class="opts">
+        <div role="checkbox" aria-checked="true">正确 蓝光 LED 压降约 3.0 V</div>
+        <div role="checkbox" aria-checked="true">正确 红光 LED 压降约 1.8 V</div>
+        <div role="checkbox" aria-checked="false" aria-label="不正确 红光压降高于蓝光压降"><span class="google-symbols">close</span>不正确 红光压降高于蓝光压降</div>
+      </div>
+      <div class="feedback">✓ 答对了</div>
+    </div>`);
+  child.runScript(bridge);
+  await tab.scan();
+  const q6 = (await tab.session()).questions[5];
+  assert.equal(q6.isCorrect, true);
+  assert.equal(q6.userChoice, "A. 蓝光 LED 压降约 3.0 V；B. 红光 LED 压降约 1.8 V");
+  assert.equal(q6.correctAnswer, "A. 蓝光 LED 压降约 3.0 V；B. 红光 LED 压降约 1.8 V");
+});

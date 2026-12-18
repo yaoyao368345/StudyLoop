@@ -8,7 +8,9 @@
   const PREV_BTN = /^(?:上一个|上一题|Previous|Prev)$/i;
   const NEXT_BTN = /^(?:下一个|下一题|Next)$/i;
   const SUMMARY_BTN = /^(?:摘要|查看摘要|Summary|View summary)$/i;
-  const BTN_SELECTOR = 'button, [role="button"]';
+  const RIGHT_TAB = /^(?:答对|正确|Correct)\s*(?:[（(]\s*(\d+)\s*[)）])?$/i;
+  const WRONG_TAB = /^(?:答错|错误|Incorrect|Wrong)\s*(?:[（(]\s*(\d+)\s*[)）])?$/i;
+  const BTN_SELECTOR = 'button, [role="button"], [role="tab"], [role="radio"]';
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const norm = (str) => String(str || "").replace(/\s+/g, " ").trim();
@@ -66,6 +68,17 @@
 
       if (startedOnSummary) {
         await scanCurrent();
+        for (const tabPattern of [WRONG_TAB, RIGHT_TAB]) {
+          const tab = findButton(tabPattern);
+          const count = tab?.textContent?.match(/[（(]\s*(\d+)\s*[)）]/)?.[1];
+          const active = tab?.getAttribute("aria-selected") === "true" || tab?.getAttribute("aria-pressed") === "true";
+          if (tab && !active && count !== "0") {
+            tab.click();
+            await sleep(waitMs);
+            if (cancelled) return finish();
+            await scanCurrent();
+          }
+        }
         const entry = findButton(REVIEW_BTN) || findButton(FIRST_ITEM) || findButton(ANY_ITEM);
         if (!entry) return finish({ error: "未能找到进入题目的按钮" });
         entry.click();

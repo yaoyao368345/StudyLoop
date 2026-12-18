@@ -11,7 +11,7 @@
 
   const api = typeof browser !== "undefined" ? browser : chrome;
   const IS_TOP_FRAME = window === window.top;
-  const { normalizeText } = parser;
+  const { normalizeText, canonicalStemKey, choiceOptionKey, sameStem, cardMatchesQuestion, findQuestion } = parser;
   const state = {
     notebookId: IS_TOP_FRAME ? getNotebookId() : null,
     questions: [],
@@ -57,79 +57,6 @@
 
   const byQuestionNumber = (a, b) =>
     (a.questionNumber ?? Infinity) - (b.questionNumber ?? Infinity);
-  const latexSymbols = {
-    sqrt: "√", times: "×", div: "÷", pm: "±", mp: "∓", leq: "≤", le: "≤", geq: "≥", ge: "≥",
-    neq: "≠", ne: "≠", approx: "≈", infty: "∞", circ: "°", degree: "°", cdot: "·",
-    Omega: "Ω", omega: "ω", mu: "μ", Delta: "Δ", delta: "δ", pi: "π", alpha: "α", beta: "β",
-    gamma: "γ", theta: "θ", lambda: "λ", sigma: "σ", Sigma: "Σ", phi: "φ"
-  };
-  const latexFunctions = /^(?:sin|cos|tan|log|ln)$/;
-  const latexFormatting = /^(?:d?frac|tfrac|text|mathrm|mathbf|mathit|mathsf|mathbb|textbf|textit|operatorname|left|right|displaystyle|textstyle|quad|qquad)$/;
-  const latexSyntax = /[$]|\\[a-z]+/i;
-
-  function normalizeMath(text) {
-    return normalizeText(text).normalize("NFKC").replace(/[−–—]/g, "-")
-      .replace(/\\([a-z]+)|\\([,;:! ])/gi, (match, command) => {
-        if (!command || latexFormatting.test(command)) return "";
-        if (latexFunctions.test(command)) return command;
-        return Object.hasOwn(latexSymbols, command) ? latexSymbols[command] : match;
-      });
-  }
-
-  function canonicalStemKey(text) {
-    return normalizeMath(text)
-      .replace(/^(?:(?:第\s*\d+\s*题|问题\s*\d+|Question\s+\d+\b)\s*[:.、)-]?\s*|\d+[.、)）:]\s*)/i, "")
-      .replace(/[（(]\s*(?:简答题|单选题|多选题|填空题|选择题|判断题|问答题)\s*[)）]/g, "")
-      .replace(/_{2,}|\[blank\]|\{\{blank\}\}/gi, "")
-      .replace(/(?<!\d)\.|\.(?!\d)/g, "")
-      .replace(/[^\p{L}\p{N}\p{M}+\-=.√×÷±∓≤≥≠≈∞°/·%<>]/gu, "")
-      .toLowerCase();
-  }
-
-  function matchesBlankTemplate(template, candidate) {
-    if (!/(?:_{2,}|\[blank\]|\{\{blank\}\})/i.test(template)) return false;
-    const parts = template.split(/(?:_{2,}|\[blank\]|\{\{blank\}\})/gi).map(canonicalStemKey).filter(Boolean);
-    if (!parts.length) return false;
-    const target = canonicalStemKey(candidate);
-    if (!target.startsWith(parts[0])) return false;
-    let pos = parts[0].length;
-    for (let i = 1; i < parts.length; i += 1) {
-      const idx = target.indexOf(parts[i], pos);
-      if (idx < 0) return false;
-      pos = idx + parts[i].length;
-    }
-    return parts.length === 1 || target.endsWith(parts[parts.length - 1]);
-  }
-
-  function sameStem(a, b) {
-    const first = canonicalStemKey(a);
-    const second = canonicalStemKey(b);
-    if (!first || !second) return false;
-    if (first === second) return true;
-    if (matchesBlankTemplate(b, a) || matchesBlankTemplate(a, b)) return true;
-    // Fractions and multiplication can differ in separators between LaTeX and DOM text.
-    return latexSyntax.test(a) !== latexSyntax.test(b) &&
-      first.replace(/[/·]/g, "") === second.replace(/[/·]/g, "");
-  }
-
-  function choiceOptionKey(text) {
-    return normalizeMath(text).replace(/[$\s{}]/g, "");
-  }
-
-  function cardMatchesQuestion(card, question) {
-    if (!question || (card.questionType !== "summary" &&
-        (card.questionType === "choice") !== (question.questionType === "choice"))) return false;
-    const stemOk = sameStem(card.question, question.question) ||
-      (card.questionType === "summary" && /(?:…|\.\.\.)\s*$/.test(card.question) &&
-        canonicalStemKey(card.question).length >= 10 &&
-        canonicalStemKey(question.question).startsWith(canonicalStemKey(card.question)));
-    if (!stemOk) return false;
-    if ((card.options?.length ?? 0) < 2 || (question.options?.length ?? 0) < 2) return true;
-    const left = new Set(card.options.map(({ text }) => choiceOptionKey(text)).filter(Boolean));
-    const right = new Set(question.options.map(({ text }) => choiceOptionKey(text)).filter(Boolean));
-    const common = [...left].filter((key) => right.has(key)).length;
-    return common >= 2 && common / Math.max(card.options.length, question.options.length) >= 0.6;
-  }
 
   function resetForNotebook() {
     const notebookId = getNotebookId();
@@ -138,16 +65,6 @@
       notebookId, questions: [], quizSignature: "", quizTotal: null, lastSubframeHeartbeatAt: null
     });
     renderFloatingBar();
-  }
-
-  function findQuestion(incoming, questions) {
-    if (incoming.questionNumber != null) {
-      const match = questions.find((q) => q.questionNumber === incoming.questionNumber);
-      if (match) return match;
-    }
-    // Identical stems can occur at distinct positions in the same bank.
-    return questions.find((q) => (q.questionNumber == null || incoming.questionNumber == null) &&
-      sameStem(incoming.question, q.question));
   }
 
   function choiceMatches(answer, options) {
@@ -202,7 +119,9 @@
       question.source = source;
     }
     if (incoming.options?.length && (source !== "dom" || question.options.length === 0)) {
-      question.options = incoming.options;
+      question.options = source === "dom"
+        ? incoming.options.map(({ label, text, isCorrect }) => ({ label, text, isCorrect }))
+        : incoming.options;
     }
     if (incoming.correctAnswer && (!question.correctAnswer || typeof incoming.isCorrect === "boolean")) {
       question.correctAnswer = incoming.correctAnswer;
@@ -215,7 +134,7 @@
     if (typeof incoming.isCorrect === "boolean") {
       question.isCorrect = incoming.isCorrect;
       question.userChoice = incoming.userChoice || question.userChoice;
-    } else if (question.isCorrect === null && incoming.userChoice) {
+    } else if ((question.isCorrect === null || !question.userChoice) && incoming.userChoice) {
       question.userChoice = incoming.userChoice;
     }
     if (question.isCorrect === null && question.userChoice && question.correctAnswer &&
@@ -304,7 +223,7 @@
 
   const icons = 'mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .google-symbols, [class*="google-symbol" i], [class*="material-symbol" i], svg';
   const noise = `${icons}, .katex-mathml, annotation, script, style`;
-  const optionControls = 'button, [role="button"], [role="radio"], [role="option"]';
+  const optionControls = 'button, [role="button"], [role="radio"], [role="option"], [role="checkbox"]';
   const ariaGroups = '[role="radiogroup"], [role="listbox"]';
   const textEntries = 'textarea, [contenteditable="true"]';
   const blankInputs = 'input:not([type="checkbox" i]):not([type="radio" i]):not([type="hidden" i])';
@@ -480,13 +399,19 @@
       offset += line.length + 1;
     }
     const body = normalizeText(raw.slice(0, end));
+    const bodyLines = raw.slice(0, end).split("\n");
+    let lead = "";
+    for (let i = 0; i < bodyLines.length; i += 1) {
+      const chunk = normalizeText(bodyLines.slice(0, i + 1).join(" "));
+      if (hasOptionBody(chunk)) { lead = stripOptionPrefix(chunk); break; }
+    }
     const label = body.match(optionPrefix)?.[1].toUpperCase() ?? String.fromCharCode(65 + index);
     const text = stripOptionPrefix(body);
     const feedback = feedbackFrom(raw.slice(end));
     const signals = elementSignals(el, text);
     const wrong = feedback.wrong || signals.wrong;
     const right = !wrong && (feedback.right || feedback.answerMarked || signals.right);
-    return { el, label, text, feedback, wrong, right, marked: optionPrefix.test(body) || wrong || right };
+    return { el, label, text, lead: lead || text, feedback, wrong, right, marked: optionPrefix.test(body) || wrong || right };
   }
 
   function getOptionGroup(root) {
@@ -557,22 +482,63 @@
 
   let lastClickInfo = null;
 
-  function scanChoice(root) {
+  const multiBadge = /^(?:正确|不正确|Correct|Incorrect)\s+(?=\S)/i;
+
+  function scanChoice(root, bankQuestions = []) {
     const found = getOptionGroup(root);
     if (!found) return null;
     const { group, options } = found;
     const card = locateCard(group, [group]);
     if (!card) return null;
-    const feedback = feedbackFrom(card.feedback);
-    const candidates = options.map((option) => {
+    const bankMatch = bankQuestions.length
+      ? findQuestion({ question: card.question, questionNumber: card.progress?.questionNumber ?? null }, bankQuestions) : null;
+    const rawCandidates = options.map((option) => {
       const { el } = option;
+      const iconNames = [...el.querySelectorAll(icons)].map((n) => normalizeText(n.textContent)).join(" ");
       const selected = ["aria-checked", "aria-pressed", "aria-selected"].some((name) => el.getAttribute(name) === "true") ||
         (el.hasAttribute("data-selected") && el.getAttribute("data-selected") !== "false") ||
-        el.getAttribute("data-state") === "selected" || /\b(?:selected|chosen)\b/i.test(el.getAttribute("class") || "");
-      return { ...option, selected };
+        el.getAttribute("data-state") === "selected" || /\b(?:selected|chosen|checked)\b/i.test(el.getAttribute("class") || "") ||
+        Boolean(el.checked || el.querySelector?.('input[type="checkbox"]:checked, input[type="radio"]:checked, [role="checkbox"][aria-checked="true"], [role="radio"][aria-checked="true"]')) ||
+        /\b(?:check_box|radio_button_checked)\b/i.test(iconNames);
+      return { ...option, selected, hasBoxIcon: /\bcheck_box(?:_outline_blank)?\b/i.test(iconNames) };
     });
-    const wrongOption = candidates.find((option) => option.wrong);
+    const bankCorrectCount = bankMatch?.options?.filter((o) => o.isCorrect === true).length ?? 0;
+    const isMulti = Boolean(
+      group.matches('[aria-multiselectable="true"]') ||
+      group.querySelector('input[type="checkbox" i], [role="checkbox"]') ||
+      rawCandidates.some((o) => o.hasBoxIcon) || bankCorrectCount >= 2 ||
+      rawCandidates.filter((o) => o.selected).length > 1 ||
+      rawCandidates.filter((o) => /^(?:正确|不正确)\s+(?=\S)/.test(o.text)).length >= 2
+    );
+    const candidates = isMulti ? rawCandidates.map((o) => ({
+      ...o, text: o.text.replace(multiBadge, ""), lead: (o.lead || o.text).replace(multiBadge, "")
+    })) : rawCandidates;
+    const answer = (option) => option ? `${option.label}. ${option.text}` : "";
     const selected = candidates.filter((option) => option.selected);
+    const mappedOptions = candidates.map(({ label, text, lead, right, wrong }) => ({
+      label, text, lead, isCorrect: right ? true : wrong ? false : null
+    }));
+    if (isMulti) {
+      const cardFb = feedbackFrom(card.feedback, true);
+      const wrong = cardFb.wrong || hasWrongFeedbackBox(card.card, [group]);
+      const right = !wrong && cardFb.right;
+      const correctList = candidates.filter((o) => o.right && !o.wrong);
+      const correctAnswer = (correctList.length && correctList.length >= bankCorrectCount
+        ? correctList.map(answer).join("；") : "") || cardFb.correctAnswer;
+      return {
+        question: card.question, questionType: "choice", multi: true,
+        questionNumber: card.progress?.questionNumber ?? null, quizTotal: card.progress?.quizTotal ?? null,
+        options: mappedOptions,
+        userChoice: selected.map(answer).join("；"),
+        correctAnswer,
+        isCorrect: wrong ? false : right ? true : null,
+        inferChoice: false,
+        explanation: cardFb.explanation || "",
+        cardFeedback: normalizeText(card.feedback).slice(0, 80)
+      };
+    }
+    const feedback = feedbackFrom(card.feedback);
+    const wrongOption = candidates.find((option) => option.wrong);
     const clicked = lastClickInfo && Date.now() - lastClickInfo.timestamp < 30_000 &&
       lastClickInfo.questionNumber === card.progress?.questionNumber
       ? candidates.find(({ el }) => el.contains(lastClickInfo.target)) : null;
@@ -582,13 +548,12 @@
     const wrong = Boolean(wrongOption) || feedback.wrong || hasWrongFeedbackBox(card.card, [group]);
     const right = Boolean(winningOption) || feedback.right || (selected.length === 1 && selected[0].right);
     const isCorrect = wrong ? false : right ? true : null;
-    const answer = (option) => option ? `${option.label}. ${option.text}` : "";
     const chosen = user || (isCorrect === true ? markedRight : null);
     const correct = isCorrect === true ? chosen || markedRight : markedRight;
     return {
       question: card.question, questionType: "choice",
       questionNumber: card.progress?.questionNumber ?? null, quizTotal: card.progress?.quizTotal ?? null,
-      options: candidates.map(({ label, text, right, wrong }) => ({ label, text, isCorrect: right ? true : wrong ? false : null })),
+      options: mappedOptions,
       userChoice: answer(chosen),
       correctAnswer: answer(correct) || feedback.correctAnswer,
       isCorrect,
@@ -756,7 +721,7 @@
       if (valid.length) void relayQuestions({ questions: valid, source: "dom", quizSignature: frameBank?.quizSignature });
       return;
     }
-    const question = scanWritten(document) ?? scanChoice(document) ?? scanGradedWritten(document);
+    const question = scanWritten(document) ?? scanChoice(document, frameBank?.questions) ?? scanGradedWritten(document);
     const matched = question && frameBank ? findQuestion(question, frameBank.questions) : null;
     if (question && matched && !question.userChoice && matched.questionType === "fill_in_blank" &&
         /(?:_{2,}|\[blank\]|\{\{blank\}\})/i.test(matched.question)) {
@@ -777,8 +742,18 @@
       console.info("[NLM-Quiz-Bridge] subframe scan: " + JSON.stringify({
         url: location.href, hasProgress: Boolean(detectProgressBadge(document)), hasFrameBank: Boolean(frameBank),
         frameBankTotal: frameBank?.quizTotal ?? null, rejected,
-        found: question && { type: question.questionType, num: question.questionNumber, total: question.quizTotal, isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 40), domStemKey: canonicalStemKey(question.question).slice(0, 80) },
-        bank: matched && { type: matched.questionType, num: matched.questionNumber, bankStemKey: canonicalStemKey(matched.question).slice(0, 80) }
+        found: question && {
+          type: question.questionType, multi: question.multi || undefined, num: question.questionNumber,
+          total: question.quizTotal, isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 50),
+          cardFb: question.multi ? question.cardFeedback : undefined,
+          domStemKey: canonicalStemKey(question.question).slice(0, 80),
+          domOpts: rejected ? question.options?.map((o) => `${o.label}:${(o.lead || o.text).slice(0, 24)}`) : undefined
+        },
+        bank: matched && {
+          type: matched.questionType, num: matched.questionNumber,
+          bankStemKey: canonicalStemKey(matched.question).slice(0, 80),
+          bankOpts: rejected ? matched.options?.map((o) => `${o.label}:${o.text.slice(0, 24)}`) : undefined
+        }
       }));
     }
     if (!question || rejected) return;
