@@ -819,7 +819,7 @@
     const { total, wrong } = getStats();
     barEl.className = state.collapsed ? "collapsed" : "";
     if (state.collapsed) {
-      barEl.innerHTML = `<button class="nlm-qb-toggle" title="展开 Gemini 复盘桥接">Quiz→Gemini (${total})</button>`;
+      barEl.innerHTML = `<button class="nlm-qb-toggle" title="展开 StudyLoop">StudyLoop (${total})</button>`;
       barEl.querySelector(".nlm-qb-toggle").onclick = () => {
         state.collapsed = false;
         renderFloatingBar();
@@ -828,7 +828,7 @@
     }
     barEl.innerHTML = `
       <div class="nlm-qb-header">
-        <span class="nlm-qb-title">Quiz → Gemini</span>
+        <span class="nlm-qb-title">StudyLoop</span>
         <span class="nlm-qb-badge">${total} 题 · ${wrong} 错</span>
         <button class="nlm-qb-min" title="收起">−</button>
       </div>

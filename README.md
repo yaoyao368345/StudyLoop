@@ -1,20 +1,31 @@
-# NotebookLM Quiz → Gemini 复盘桥接（Firefox 扩展 v0.1.0）
+# StudyLoop — NotebookLM & Gemini 学习助手
 
-专为 **Firefox 128+（Manifest V3）** 适配的版本：采用 `browser.*` Promise API、`background.scripts` 事件页与 `browser_specific_settings.gecko` 配置，支持直接打包加载或解压加载。
+专为 **Firefox 128+（Manifest V3）** 构建的学习工作流扩展，目前支持将 NotebookLM Studio 测验的完整题目与作答记录一键同步并发送到 Gemini 进行针对性复盘，后续将逐步扩展更多学习辅助功能。
 
-## 安装步骤（Firefox 临时加载测试）
+## 当前功能
 
-> 本压缩包根目录直接包含 `manifest.json`，**无需解压**即可直接加载（也可以解压后选择 `manifest.json`）。
+- **多题型捕获**：通过网络拦截 + DOM 扫描，支持单选、多选、填空、简答及 KaTeX 公式题；自动适配 `scf.usercontent.goog` 与 `blob:` 测验子帧。
+- **一键遍历全部**：从摘要页（自动扫描「答对」「答错」页签）或任意题号出发，自动翻阅全部题目并记录每道题的真实作答（含多选题 `· 您的回答` 勾选状态与 `N 个正确，共 M 个` 判定）。
+- **乱序选项对齐与多选差错**：自动将页面随机打乱的选项字母映射回题库顺序；多选错题在导出时自动标注 **漏选（少选）** 与 **多选（错选）** 明细。
+- **一键发送到 Gemini**：支持导出全部题目（默认）或仅错题，导出为 Markdown / JSON，自动切换 Gemini 同名笔记本并上传附件、填入可自定义复盘指令模板。
+
+## 安装步骤（Firefox 临时加载）
 
 1. 在 Firefox 地址栏打开 `about:debugging#/runtime/this-firefox`。
 2. 点击 **临时载入附加组件…（Load Temporary Add-on…）**。
-3. 直接选中本 `notebooklm-gemini-quiz-bridge-firefox.zip` 文件（或解压后选中里面的 `manifest.json`）。
-4. **重要（Firefox MV3 权限）**：首次安装后，如发现页面未生效，请右键扩展图标 → **管理扩展** → **权限**，确认已勾选允许访问 `notebooklm.google.com`、`notebook.google.com` 和 `gemini.google.com`。
+3. 选中本仓库根目录的 `manifest.json`。
+4. **权限确认（重要）**：右键扩展图标 → **管理扩展** → **权限**，确认开启以下站点访问权限：
+   - `notebooklm.google.com`
+   - `notebook.google.com`
+   - `*.usercontent.goog`（测验子帧所在域名，必开）
+   - `gemini.google.com`
 
-> 提示：Firefox 正式版重启后会卸载临时附加组件；如需长期保留，可使用 Firefox Developer Edition / Nightly（在 `about:config` 中将 `xpinstall.signatures.required` 设为 `false` 后直接拖入安装），或上传到 AMO 选择“自用（Unlisted）”自动签名生成 `.xpi`。
+> 提示：Firefox 正式版重启后会卸载临时附加组件；如需长期保留，可使用 Firefox Developer Edition / Nightly，或将扩展文件打包后上传至 AMO 选择「自用（Unlisted）」自动签名生成 `.xpi`。
 
-## 使用流程
+## 本地校验与测试
 
-1. 打开 `notebooklm.google.com` 或 `notebook.google.com`，进入任意笔记本打开 Studio 测验并作答。
-2. 扩展通过 **网络拦截 + DOM 监听** 自动记录题目、你的选择、对错状态与解析；也可点击右下角悬浮条的 **扫描当前页** 补抓。
-3. 点击 **发给 Gemini 复盘**：自动切换到 `gemini.google.com` 并匹配侧边栏同名笔记本，尝试将 `quiz_result_<笔记本名>.md`（或 `.json`）上传为附件并填入复盘指令（若被拦截则自动降级为内联文本）。
+零外部运行时依赖，使用 Node.js 内置测试运行器：
+
+```bash
+node scripts/verify.mjs
+```
