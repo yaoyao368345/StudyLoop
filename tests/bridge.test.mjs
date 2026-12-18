@@ -622,3 +622,32 @@ test("T04 AC-04 preserves '不正确' in unanswered choices and separates adjace
   assert.equal(graded.userChoice, "B. Rubber");
   assert.equal(graded.correctAnswer, "A. Copper");
 });
+
+test("T04 AC-04 captures graded short-answer card with '您的回答' and case-insensitive math stem", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED与稳压管", 26);
+  quiz.questions[6] = {
+    question: "为什么不能将 LED 直接接在电压高于其正向压降 $V_F$ 的理想电压源两端？",
+    type: "short_answer",
+    modelAnswer: "LED 的伏安特性呈现指数曲线"
+  };
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, `
+    <article>
+      <div>7/26</div>
+      <div>为什么不能将 LED 直接接在电压高于其正向压降 <span class="katex"><span class="katex-mathml">V_f</span><span class="katex-html">V<span>f</span></span></span> 的理想电压源两端？</div>
+      <div class="answer-box"><div>您的回答</div><div>没有限流电阻，LED会烧毁</div></div>
+      <div class="feedback-box"><div>✗ 不太对</div><p>虽然你提到了缺少限流电阻会导致 LED 烧毁，但缺少底层原理说明。</p></div>
+      <div class="sample-box"><div>正确答案示例</div><p>LED 的伏安特性呈现指数曲线。</p><div>解析</div><p>LED 导通后伏安特性极其陡峭。</p></div>
+    </article>`);
+  child.runScript(bridge);
+  const result = await tab.scan();
+  assert.equal(result.total, 26);
+  assert.equal(result.wrong, 1);
+  const q7 = (await tab.session()).questions[6];
+  assert.equal(q7.isCorrect, false);
+  assert.equal(q7.userChoice, "没有限流电阻，LED会烧毁");
+  assert.match(q7.correctAnswer, /伏安特性呈现指数曲线/);
+  assert.match(q7.explanation, /伏安特性极其陡峭/);
+});

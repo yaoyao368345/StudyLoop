@@ -78,9 +78,10 @@
   function canonicalStemKey(text) {
     return normalizeMath(text)
       .replace(/^(?:(?:第\s*\d+\s*题|Question\s+\d+\b)\s*[:.、)-]?\s*|\d+\.\s+)/i, "")
-      .replace(/_{2,}/g, "")
+      .replace(/_{2,}|\[blank\]|\{\{blank\}\}/gi, "")
       .replace(/(?<!\d)\.|\.(?!\d)/g, "")
-      .replace(/[^\p{L}\p{N}\p{M}+\-=.√×÷±∓≤≥≠≈∞°/·%<>]/gu, "");
+      .replace(/[^\p{L}\p{N}\p{M}+\-=.√×÷±∓≤≥≠≈∞°/·%<>]/gu, "")
+      .toLowerCase();
   }
 
   function choiceOptionKey(text) {
@@ -153,7 +154,14 @@
 
   function upsertQuestion(incoming, source, verifyDomCard) {
     let question = findQuestion(incoming, state.questions);
-    if (verifyDomCard && !cardMatchesQuestion(incoming, question)) return false;
+    if (verifyDomCard && !cardMatchesQuestion(incoming, question)) {
+      console.info("[NLM-Quiz-Bridge] top rejected dom card:", {
+        num: incoming.questionNumber, domType: incoming.questionType, bankType: question?.questionType,
+        domStem: canonicalStemKey(incoming.question), bankStem: canonicalStemKey(question?.question || ""),
+        domOpts: incoming.options?.length ?? 0, bankOpts: question?.options?.length ?? 0
+      });
+      return false;
+    }
     if (!question && !normalizeText(incoming.question)) return false;
     if (!question) {
       question = {
@@ -284,7 +292,8 @@
   const writtenIncorrect = /错误(?=$|[！!。:：\s])|部分正确|不太准确|需要改进|不够完整|\b(?:Partially correct|Needs improvement)\b/i;
   const success = /答对了|回答正确|完全正确|回答准确|说得对|没错|太棒了|\b(?:That['’]s right|Great job)\b|\bCorrect[!！]/i;
   const rightAnswer = /正确答案|\b(?:Right|Correct) answer\b/i;
-  const answerHeading = /(?:正确答案(?:是|为)?|参考答案(?:是|为)?|\b(?:Right|Correct|Model|Sample) answer(?:\s+is)?\b)\s*[:：]?\s*/i;
+  const answerHeading = /(?:正确答案示例|参考答案示例|示例答案|正确答案(?:是|为)?|参考答案(?:是|为)?|\b(?:Right|Correct|Model|Sample) answer(?:\s+is)?\b)\s*[:：]?\s*/i;
+  const userAnswerHeading = /^(?:您的回答|你的回答|我的回答|\bYour answer\b)\s*[:：]?\s*(.*)$/i;
   const explanationHeading = /(?:答案解析|解析|解释|\b(?:Explanation|Rationale)\b)(?:[^\S\n]*[:：]\s*|[^\S\n]*\n)/i;
   const gradingNotice = /系统会在测验结束时对此类问题进行评分.*$/;
   const marks = /[✓✔✅✗✕✖❌]/;
@@ -341,7 +350,7 @@
 
   function detectProgressBadge(root, excluded = []) {
     const matches = new Map();
-    const candidates = root.querySelectorAll("span, div, p");
+    const candidates = queryAllDeep("span, div, p", root);
     for (const el of [...candidates].reverse()) {
       if (el.children.length > 5 || excluded.some((node) => node.contains(el)) ||
           [...matches.keys()].some((node) => el.contains(node))) continue;
@@ -492,7 +501,7 @@
         .find((el) => !cut.some((node) => node.contains(el)) && !feedbackLine.test(cleanDomText(el)));
       const raw = textWithLines(card, cut);
       const lines = raw.split("\n");
-      const feedbackIndex = lines.findIndex((line) => feedbackLine.test(line));
+      const feedbackIndex = lines.findIndex((line) => feedbackLine.test(line) || userAnswerHeading.test(line));
       const stemLines = lines.slice(0, feedbackIndex < 0 ? lines.length : feedbackIndex)
         .map((line) => line.replace(gradingNotice, "")).filter((line) => !navButton.test(line));
       const localStem = heading && !blank ? cleanDomText(heading) : normalizeText(stemLines.join(" "));
@@ -568,6 +577,43 @@
     };
   }
 
+  // After submitting a short-answer question, NotebookLM replaces <textarea> with a
+  // read-only "您的回答" / "Your answer" card followed by the verdict and sample answer.
+  function scanGradedWritten(root) {
+    const progress = detectProgressBadge(root);
+    if (!progress) return null;
+    for (let card = progress.el.parentElement; card; card = card.parentElement) {
+      const lines = textWithLines(card, [progress.el]).split("\n").filter((line) => !navButton.test(line));
+      const answerIdx = lines.findIndex((line) => userAnswerHeading.test(line));
+      const feedbackIdx = lines.findIndex((line) => feedbackLine.test(line));
+      if (answerIdx < 0 && feedbackIdx < 0) {
+        if (card === document.body) break;
+        continue;
+      }
+      const splitIdx = answerIdx >= 0 && (feedbackIdx < 0 || answerIdx < feedbackIdx) ? answerIdx : feedbackIdx;
+      const stem = normalizeText(lines.slice(0, splitIdx).map((line) => line.replace(gradingNotice, "")).join(" "));
+      let userChoice = "";
+      if (answerIdx >= 0) {
+        const inline = lines[answerIdx].match(userAnswerHeading)?.[1] || "";
+        const endIdx = feedbackIdx > answerIdx ? feedbackIdx : lines.length;
+        userChoice = normalizeText([inline, ...lines.slice(answerIdx + 1, endIdx)].filter(Boolean).join(" "));
+      }
+      const feedbackText = feedbackIdx >= 0 ? lines.slice(feedbackIdx).join("\n") : "";
+      const feedback = feedbackFrom(feedbackText, true);
+      if (!stem || (feedback.wrong === false && feedback.right === false && !userChoice && !feedback.correctAnswer)) {
+        if (card === document.body) break;
+        continue;
+      }
+      return {
+        question: stem, questionType: "short_answer",
+        questionNumber: progress.questionNumber, quizTotal: progress.quizTotal,
+        userChoice, correctAnswer: feedback.correctAnswer, explanation: feedback.explanation,
+        isCorrect: feedback.wrong || hasWrongFeedbackBox(card) ? false : feedback.right ? true : null
+      };
+    }
+    return null;
+  }
+
   let lastHeartbeatSentAt = -Infinity;
   function sendHeartbeat(force = false) {
     const timestamp = Date.now();
@@ -622,7 +668,22 @@
   function scanQuizDom(force = false) {
     sendHeartbeat(force);
     scanEmbeddedData();
-    const question = scanWritten(document) ?? scanChoice(document);
+    const question = scanWritten(document) ?? scanChoice(document) ?? scanGradedWritten(document);
+    if (force) {
+      const matched = question && frameBank ? findQuestion(question, frameBank.questions) : null;
+      console.info("[NLM-Quiz-Bridge] subframe scan:", {
+        url: location.href,
+        hasProgress: Boolean(detectProgressBadge(document)),
+        hasFrameBank: Boolean(frameBank),
+        found: question ? {
+          type: question.questionType, num: question.questionNumber, total: question.quizTotal,
+          isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 40),
+          stem: question.question?.slice(0, 60)
+        } : null,
+        bankStem: matched?.question?.slice(0, 60) || null,
+        bodySample: normalizeText(document.body?.textContent).slice(0, 120)
+      });
+    }
     if (!question) return;
     if (frameBank && ((question.quizTotal != null && question.quizTotal !== frameBank.quizTotal) ||
         !cardMatchesQuestion(question, findQuestion(question, frameBank.questions)))) return;
