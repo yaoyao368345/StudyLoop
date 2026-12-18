@@ -116,10 +116,24 @@ export function verifyManifest(directory = root) {
   const actionIcons = typeof action.default_icon === "string"
     ? [action.default_icon]
     : Object.values(action.default_icon ?? {});
+  const sidebar = manifest.sidebar_action;
+  if (sidebar !== undefined) {
+    assert.ok(isPlainObject(sidebar), "sidebar_action must be a plain object");
+    assert.ok(isNonEmptyString(sidebar.default_panel), "sidebar_action.default_panel must be a non-empty string");
+    if (sidebar.default_icon !== undefined) {
+      assert.ok(isNonEmptyString(sidebar.default_icon) || isIconMap(sidebar.default_icon),
+        "sidebar_action.default_icon must be a non-empty string or a non-empty object with non-empty string values");
+    }
+  }
+  const sidebarIcons = typeof sidebar?.default_icon === "string"
+    ? [sidebar.default_icon]
+    : Object.values(sidebar?.default_icon ?? {});
   const files = [
     ...Object.values(manifest.icons ?? {}),
     ...actionIcons,
+    ...sidebarIcons,
     action.default_popup,
+    ...[sidebar?.default_panel].filter((path) => path !== undefined),
     ...[background.service_worker].filter((path) => path !== undefined),
     ...background.scripts,
     ...manifest.content_scripts.flatMap(({ js, css = [] }) => [...js, ...css])
@@ -127,7 +141,8 @@ export function verifyManifest(directory = root) {
   const resources = new Set(files);
   const paths = Array.from(resources, (file) => {
     assert.ok(isNonEmptyString(file), "Invalid manifest resource path");
-    const path = relative(directory, resolve(directory, file));
+    const cleanFile = file.split(/[?#]/)[0];
+    const path = relative(directory, resolve(directory, cleanFile));
     assert.ok(path && path !== ".." && !path.startsWith(".." + sep), "Resource outside extension: " + file);
     return { path, file };
   });

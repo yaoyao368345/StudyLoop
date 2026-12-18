@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "StudyLoop — NotebookLM & Gemini 学习助手",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "自动捕获 NotebookLM Studio 测验题与作答结果，一键以附件形式发送到 Gemini 对应笔记本进行针对性复盘。",
   "browser_specific_settings": {
     "gecko": {
@@ -27,6 +27,14 @@
   "action": {
     "default_popup": "popup/popup.html",
     "default_title": "StudyLoop — NotebookLM & Gemini 学习助手",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "sidebar_action": {
+    "default_panel": "popup/popup.html?mode=sidebar",
+    "default_title": "StudyLoop",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png"

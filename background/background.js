@@ -225,7 +225,7 @@ async function broadcastCrawl(msg, sender, type) {
   const { tabId, error } = await resolveNotebookTabId(msg, sender);
   if (error) return { ok: false, error };
   const response = await api.tabs.sendMessage(tabId, { type }).catch((err) => {
-    warn(type, err);
+    console.warn("[NLM-Quiz-Bridge]", type, err);
     return null;
   });
   return response?.ok ? response : { ok: type === "STOP_CRAWL_ALL", error: response?.error || "未检测到活跃测验页面，请先打开测验" };

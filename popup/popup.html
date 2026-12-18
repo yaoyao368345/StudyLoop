@@ -3,60 +3,187 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StudyLoop — NotebookLM & Gemini 学习助手</title>
+  <title>StudyLoop — NotebookLM &amp; Gemini 学习助手</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="container">
+  <div class="shell">
     <header class="header">
-      <div>
-        <h1>StudyLoop</h1>
-        <p class="subtitle">捕获 NotebookLM 测验数据，一键喂给 Gemini</p>
-      </div>
-      <button id="btn-scan-tab" class="btn small secondary" title="扫描当前 NotebookLM 页面">扫描当前页</button>
-    </header>
-
-    <section class="card">
-      <div class="section-title">已捕获的测验会话</div>
-      <div id="session-list" class="session-list">
-        <div class="empty">暂无测验记录。请先在 NotebookLM Studio 中打开测验并作答。</div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="section-title">发送配置</div>
-      <div class="options-grid">
-        <label class="checkbox-row">
-          <input type="checkbox" id="opt-only-wrong" />
-          <span>仅发送错题（无错题时自动发全部）</span>
-        </label>
-        <label class="checkbox-row">
-          <input type="checkbox" id="opt-auto-notebook" />
-          <span>自动切换 Gemini 侧边栏同名笔记本</span>
-        </label>
-        <label class="checkbox-row">
-          <input type="checkbox" id="opt-auto-send" />
-          <span>注入后自动点击发送</span>
-        </label>
-        <div class="format-row">
-          <span>附件格式：</span>
-          <label><input type="radio" name="format" value="md" /> Markdown (.md)</label>
-          <label><input type="radio" name="format" value="json" /> JSON (.json)</label>
+      <div class="brand">
+        <img src="../icons/icon.svg" alt="" class="brand-icon" width="28" height="28" />
+        <div class="brand-text">
+          <h1>StudyLoop</h1>
+          <p id="panel-subtitle" class="subtitle">NotebookLM &amp; Gemini 学习助手</p>
         </div>
       </div>
+      <div class="header-actions">
+        <button id="btn-scan-tab" type="button" class="btn tonal small" title="扫描当前 NotebookLM 页面">扫描</button>
+        <button id="btn-toggle-sidebar" type="button" class="btn icon-btn" title="在 Firefox 侧边栏中打开" aria-label="在 Firefox 侧边栏中打开">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" stroke="currentColor" stroke-width="1.6" />
+            <path d="M12.5 3.8v12.4" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+        </button>
+      </div>
+    </header>
 
-      <label class="prompt-label" for="prompt-template">复盘指令模板</label>
-      <textarea id="prompt-template" rows="4"></textarea>
-    </section>
+    <nav class="tab-bar" role="tablist" aria-label="功能分区">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="review">复盘</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="wrong">
+        错题 <span id="tab-wrong-count" class="tab-count" hidden>0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="template">模板</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tools">工具</button>
+    </nav>
+
+    <main class="panel-body">
+      <!-- Tab 1: Review -->
+      <section class="tab-pane active" data-pane="review">
+        <div id="active-overview" class="card overview-card" hidden>
+          <div class="overview-head">
+            <div class="overview-title-wrap">
+              <div id="overview-title" class="overview-title">未命名笔记本</div>
+              <div id="overview-meta" class="overview-meta">Studio 测验</div>
+            </div>
+            <span id="overview-rate" class="rate-pill">0%</span>
+          </div>
+          <div class="accuracy-track" aria-hidden="true">
+            <div id="bar-correct" class="accuracy-seg ok"></div>
+            <div id="bar-wrong" class="accuracy-seg err"></div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-cell">
+              <span id="stat-total" class="stat-val">0</span>
+              <span class="stat-lbl">已捕获</span>
+            </div>
+            <div class="stat-cell">
+              <span id="stat-correct" class="stat-val ok">0</span>
+              <span class="stat-lbl">答对</span>
+            </div>
+            <div class="stat-cell">
+              <span id="stat-wrong" class="stat-val err">0</span>
+              <span class="stat-lbl">答错</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <span class="section-title">已捕获的测验会话</span>
+            <button id="btn-delete" type="button" class="link-danger" disabled>删除选中</button>
+          </div>
+          <div id="session-list" class="session-list">
+            <div class="empty">暂无测验记录。请先在 NotebookLM Studio 中打开测验并作答。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">发送配置</div>
+          <div class="options-list">
+            <label class="switch-row" for="opt-only-wrong">
+              <span class="switch-label">仅发送错题<small>无错题时自动发全部</small></span>
+              <span class="switch">
+                <input type="checkbox" id="opt-only-wrong" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+            <label class="switch-row" for="opt-auto-notebook">
+              <span class="switch-label">自动匹配 Gemini 同名笔记本</span>
+              <span class="switch">
+                <input type="checkbox" id="opt-auto-notebook" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+            <label class="switch-row" for="opt-auto-send">
+              <span class="switch-label">注入后自动点击发送</span>
+              <span class="switch">
+                <input type="checkbox" id="opt-auto-send" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+            <div class="format-row">
+              <span class="format-label">导出格式</span>
+              <div class="segmented" role="radiogroup" aria-label="导出格式">
+                <label class="seg-opt">
+                  <input type="radio" name="format" value="md" checked />
+                  <span>Markdown</span>
+                </label>
+                <label class="seg-opt">
+                  <input type="radio" name="format" value="json" />
+                  <span>JSON</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Wrong Questions Preview -->
+      <section class="tab-pane" data-pane="wrong" hidden>
+        <div id="wrong-list" class="wrong-list">
+          <div class="empty-card">当前会话暂无错题记录。请先在 NotebookLM 完成测验并点击扫描或遍历全部。</div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Prompt Templates -->
+      <section class="tab-pane" data-pane="template" hidden>
+        <div class="card template-card">
+          <div class="section-title">快捷预设</div>
+          <div class="preset-row" id="preset-row">
+            <button type="button" class="chip" data-preset="deep">深度复盘</button>
+            <button type="button" class="chip" data-preset="socratic">苏格拉底提问</button>
+            <button type="button" class="chip" data-preset="anki">提炼 Anki 卡片</button>
+          </div>
+          <label class="prompt-label" for="prompt-template">复盘指令模板</label>
+          <textarea id="prompt-template" rows="8" placeholder="输入发送给 Gemini 的默认复盘指令..."></textarea>
+          <div class="template-hint">修改后自动同步保存至浏览器配置</div>
+        </div>
+      </section>
+
+      <!-- Tab 4: Future Tools -->
+      <section class="tab-pane" data-pane="tools" hidden>
+        <div class="tools-intro">为 StudyLoop 后续版本预留的扩展模块位：</div>
+        <div class="tool-list">
+          <div class="tool-item">
+            <div class="tool-info">
+              <div class="tool-name">导出 Obsidian 笔记</div>
+              <div class="tool-desc">保留 KaTeX 公式与双链结构的错题汇总</div>
+            </div>
+            <span class="tool-tag">规划中</span>
+          </div>
+          <div class="tool-item">
+            <div class="tool-info">
+              <div class="tool-name">推送到 Anki 牌组</div>
+              <div class="tool-desc">通过 AnkiConnect 或导出 TSV 制卡</div>
+            </div>
+            <span class="tool-tag">规划中</span>
+          </div>
+          <div class="tool-item">
+            <div class="tool-info">
+              <div class="tool-name">闪卡捕获与同步</div>
+              <div class="tool-desc">适配 NotebookLM Studio Flashcards</div>
+            </div>
+            <span class="tool-tag">规划中</span>
+          </div>
+          <div class="tool-item">
+            <div class="tool-info">
+              <div class="tool-name">Gemini 对话回流</div>
+              <div class="tool-desc">将复盘总结一键沉淀回 NotebookLM</div>
+            </div>
+            <span class="tool-tag">规划中</span>
+          </div>
+        </div>
+      </section>
+    </main>
 
     <footer class="footer">
-      <button id="btn-send-gemini" class="btn primary full" disabled>一键发送到 Gemini 复盘</button>
+      <button id="btn-send-gemini" type="button" class="btn primary full" disabled>一键发送到 Gemini 复盘</button>
       <div class="secondary-actions">
-        <button id="btn-copy" class="btn secondary" disabled>复制内容</button>
-        <button id="btn-download" class="btn secondary" disabled>下载附件</button>
-        <button id="btn-delete" class="btn danger" disabled>删除选中</button>
+        <button id="btn-crawl-tab" type="button" class="btn tonal">遍历全部</button>
+        <button id="btn-copy" type="button" class="btn tonal" disabled>复制</button>
+        <button id="btn-download" type="button" class="btn tonal" disabled>下载</button>
       </div>
-      <div id="status-msg" class="status-msg"></div>
+      <div id="status-msg" class="status-msg" role="status" aria-live="polite"></div>
     </footer>
   </div>
   <script src="popup.js"></script>

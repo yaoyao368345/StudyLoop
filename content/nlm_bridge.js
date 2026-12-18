@@ -22,7 +22,7 @@
     quizTotal: null,
     lastSubframeHeartbeatAt: null,
     onlyWrong: false,
-    collapsed: false,
+    collapsedMode: "auto",
     crawl: null
   };
   let receivedCount = 0;
@@ -65,7 +65,8 @@
     const notebookId = getNotebookId();
     if (notebookId === state.notebookId) return;
     Object.assign(state, {
-      notebookId, questions: [], quizSignature: "", quizTotal: null, lastSubframeHeartbeatAt: null
+      notebookId, questions: [], quizSignature: "", quizTotal: null,
+      lastSubframeHeartbeatAt: null, collapsedMode: "auto", crawl: null
     });
     renderFloatingBar();
   }
@@ -808,6 +809,8 @@
     toastEl.hideTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
   }
 
+  const BRAND_ICON_SVG = `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--sl-accent)"/><path d="M22.1 9.6A8.8 8.8 0 1 0 24.3 19" stroke="var(--sl-accent-fg)" stroke-width="2.4" stroke-linecap="round"/><circle cx="24.6" cy="14" r="1.2" fill="var(--sl-accent-fg)"/><path d="M16 9.8c.7 3.4 2.8 5.5 6.2 6.2-3.4.7-5.5 2.8-6.2 6.2-.7-3.4-2.8-5.5-6.2-6.2 3.4-.7 5.5-2.8 6.2-6.2Z" fill="var(--sl-accent-fg)"/></svg>`;
+
   function renderFloatingBar() {
     if (!document.body) return;
     if (!barEl) {
@@ -817,37 +820,48 @@
     }
 
     const { total, wrong } = getStats();
-    barEl.className = state.collapsed ? "collapsed" : "";
-    if (state.collapsed) {
-      barEl.innerHTML = `<button class="nlm-qb-toggle" title="展开 StudyLoop">StudyLoop (${total})</button>`;
-      barEl.querySelector(".nlm-qb-toggle").onclick = () => {
-        state.collapsed = false;
-        renderFloatingBar();
-      };
-      return;
-    }
+    const hasQuiz = total > 0 || Boolean(state.crawl) || isSubframeActive();
+    const collapsed = state.collapsedMode === "collapsed" || (state.collapsedMode === "auto" && !hasQuiz);
+    const crawlPct = state.crawl ? (state.crawl.total ? Math.min(100, Math.round((state.crawl.current / state.crawl.total) * 100)) : 20) : 100;
+    const pillMeta = state.crawl ? `<span class="nlm-qb-pill-meta">${state.crawl.current}/${state.crawl.total || "?"}</span>`
+      : total > 0 ? `<span class="nlm-qb-pill-meta">${total} 题</span>` : `<span class="nlm-qb-dot"></span>`;
+    barEl.className = collapsed ? "collapsed" : "";
     barEl.innerHTML = `
-      <div class="nlm-qb-header">
-        <span class="nlm-qb-title">StudyLoop</span>
-        <span class="nlm-qb-badge">${total} 题 · ${wrong} 错</span>
-        <button class="nlm-qb-min" title="收起">−</button>
-      </div>
-      <div class="nlm-qb-actions">
-        <label class="nlm-qb-check">
-          <input type="checkbox" id="nlm-qb-only-wrong" ${state.onlyWrong ? "checked" : ""} />
-          <span>仅发错题</span>
-        </label>
-        <button class="nlm-qb-btn secondary" id="nlm-qb-scan">扫描当前页</button>
-        <button class="nlm-qb-btn ${state.crawl ? "danger" : "secondary"}" id="nlm-qb-crawl">${state.crawl ? `停止 (${state.crawl.current}/${state.crawl.total || "?"})` : "遍历全部"}</button>
-        <button class="nlm-qb-btn primary" id="nlm-qb-send" ${total === 0 ? "disabled" : ""}>发给 Gemini 复盘</button>
+      <button type="button" class="nlm-qb-toggle" title="展开 StudyLoop">
+        <span class="nlm-qb-icon">${BRAND_ICON_SVG}</span><span>StudyLoop</span>${pillMeta}
+      </button>
+      <div class="nlm-qb-panel">
+        <div class="nlm-qb-progress" ${hasQuiz ? "" : "hidden"}>
+          <div class="nlm-qb-progress-fill ${state.crawl ? "crawling" : ""}" style="width:${hasQuiz ? crawlPct : 0}%"></div>
+        </div>
+        <div class="nlm-qb-header">
+          <span class="nlm-qb-icon">${BRAND_ICON_SVG}</span>
+          <span class="nlm-qb-title">StudyLoop</span>
+          <span class="nlm-qb-badge ${state.crawl ? "crawling" : ""}">${total} 题 · ${wrong} 错</span>
+          <button type="button" class="nlm-qb-min" title="收起">−</button>
+        </div>
+        <div class="nlm-qb-actions">
+          <label class="nlm-qb-check ${state.onlyWrong ? "checked" : ""}">
+            <input type="checkbox" id="nlm-qb-only-wrong" ${state.onlyWrong ? "checked" : ""} />
+            <span>${state.onlyWrong ? "✓ 仅错题" : "全部题目"}</span>
+          </label>
+          <button type="button" class="nlm-qb-btn secondary" id="nlm-qb-scan">扫描</button>
+          <button type="button" class="nlm-qb-btn ${state.crawl ? "danger" : "secondary"}" id="nlm-qb-crawl">${state.crawl ? `停止 (${state.crawl.current}/${state.crawl.total || "?"})` : "遍历全部"}</button>
+          <button type="button" class="nlm-qb-btn primary" id="nlm-qb-send" ${total === 0 ? "disabled" : ""}>发给 Gemini</button>
+        </div>
       </div>`;
 
+    barEl.querySelector(".nlm-qb-toggle").onclick = () => {
+      state.collapsedMode = "expanded";
+      renderFloatingBar();
+    };
     barEl.querySelector(".nlm-qb-min").onclick = () => {
-      state.collapsed = true;
+      state.collapsedMode = "collapsed";
       renderFloatingBar();
     };
     barEl.querySelector("#nlm-qb-only-wrong").onchange = (event) => {
       state.onlyWrong = event.target.checked;
+      renderFloatingBar();
       void sendMessage("SAVE_SETTINGS", { onlyWrong: state.onlyWrong });
     };
     barEl.querySelector("#nlm-qb-scan").onclick = async () => {
@@ -917,7 +931,9 @@
     if (!IS_TOP_FRAME) return;
     if (msg.type === "TOP_FRAME_HEARTBEAT") {
       resetForNotebook();
+      const wasActive = isSubframeActive();
       state.lastSubframeHeartbeatAt = Date.now();
+      if (!wasActive && state.collapsedMode === "auto") renderFloatingBar();
       return Promise.resolve({ ok: true });
     }
     if (msg.type === "TOP_MERGE_FRAME_QUESTIONS" && msg.payload) {
