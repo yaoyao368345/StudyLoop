@@ -19,7 +19,8 @@
     quizTotal: null,
     lastSubframeHeartbeatAt: null,
     onlyWrong: false,
-    collapsed: false
+    collapsed: false,
+    crawl: null
   };
   let receivedCount = 0;
   let pendingSave = Promise.resolve();
@@ -774,22 +775,10 @@
         !cardMatchesQuestion(question, matched)));
     if (force) {
       console.info("[NLM-Quiz-Bridge] subframe scan: " + JSON.stringify({
-        url: location.href,
-        hasProgress: Boolean(detectProgressBadge(document)),
-        hasFrameBank: Boolean(frameBank),
-        frameBankTotal: frameBank?.quizTotal ?? null,
-        rejected,
-        found: question ? {
-          type: question.questionType, num: question.questionNumber, total: question.quizTotal,
-          isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 40),
-          domStemKey: canonicalStemKey(question.question).slice(0, 80),
-          domOpts: question.options?.map((o) => `${o.label}:${choiceOptionKey(o.text)}`) ?? []
-        } : null,
-        bank: matched ? {
-          type: matched.questionType, num: matched.questionNumber,
-          bankStemKey: canonicalStemKey(matched.question).slice(0, 80),
-          bankOpts: matched.options?.map((o) => `${o.label}:${choiceOptionKey(o.text)}`) ?? []
-        } : null
+        url: location.href, hasProgress: Boolean(detectProgressBadge(document)), hasFrameBank: Boolean(frameBank),
+        frameBankTotal: frameBank?.quizTotal ?? null, rejected,
+        found: question && { type: question.questionType, num: question.questionNumber, total: question.quizTotal, isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 40), domStemKey: canonicalStemKey(question.question).slice(0, 80) },
+        bank: matched && { type: matched.questionType, num: matched.questionNumber, bankStemKey: canonicalStemKey(matched.question).slice(0, 80) }
       }));
     }
     if (!question || rejected) return;
@@ -873,6 +862,7 @@
           <span>仅发错题</span>
         </label>
         <button class="nlm-qb-btn secondary" id="nlm-qb-scan">扫描当前页</button>
+        <button class="nlm-qb-btn ${state.crawl ? "danger" : "secondary"}" id="nlm-qb-crawl">${state.crawl ? `停止 (${state.crawl.current}/${state.crawl.total || "?"})` : "遍历全部"}</button>
         <button class="nlm-qb-btn primary" id="nlm-qb-send" ${total === 0 ? "disabled" : ""}>发给 Gemini 复盘</button>
       </div>`;
 
@@ -895,6 +885,20 @@
         showToast(`扫描完成：共 ${response.total} 题（其中 ${response.wrong} 错）`);
       }
     };
+    barEl.querySelector("#nlm-qb-crawl").onclick = async () => {
+      if (state.crawl) {
+        await sendMessage("CANCEL_CRAWL_ALL");
+        return;
+      }
+      state.crawl = { current: 0, total: state.quizTotal || 0 };
+      renderFloatingBar();
+      const response = await sendMessage("REQUEST_CRAWL_ALL");
+      if (!response.ok) {
+        state.crawl = null;
+        renderFloatingBar();
+        showToast(response.error || "未检测到活跃测验页面，请先打开测验或检查 *.usercontent.goog 权限");
+      }
+    };
     barEl.querySelector("#nlm-qb-send").onclick = async () => {
       const saved = await saveSession();
       const response = saved.ok ? await sendMessage("SEND_TO_GEMINI", {
@@ -904,7 +908,22 @@
     };
   }
 
+  const crawler = !IS_TOP_FRAME ? globalThis.__NLM_QUIZ_CRAWLER__?.createCrawler({
+    queryAllDeep, detectProgressBadge,
+    isSummaryPage: () => /(?:您的得分|你的得分|\bYour score\b)[\s:：]*\d{1,3}\s*\/\s*\d{1,3}/i.test(textWithLines(document.body, [], false, true)),
+    scanCurrent: async () => { scanQuizDom(true); await pendingRelay; },
+    reportProgress: (payload) => sendMessage("FRAME_CRAWL_PROGRESS", payload)
+  }) : null;
+
   function onRuntimeMessage(msg) {
+    if (msg.type === "START_CRAWL_ALL" && !IS_TOP_FRAME) {
+      if (crawler?.start()) return Promise.resolve({ ok: true });
+      return;
+    }
+    if (msg.type === "STOP_CRAWL_ALL" && !IS_TOP_FRAME) {
+      crawler?.stop();
+      return;
+    }
     if (msg.type === "FORCE_SCAN_DOM") {
       if (!IS_TOP_FRAME) {
         scanQuizDom(true);
@@ -927,6 +946,15 @@
     }
     if (msg.type === "TOP_MERGE_FRAME_QUESTIONS" && msg.payload) {
       aggregate(msg.payload);
+      return Promise.resolve({ ok: true });
+    }
+    if (msg.type === "TOP_CRAWL_PROGRESS" && msg.payload) {
+      state.crawl = msg.payload.done ? null : { current: msg.payload.current || 0, total: msg.payload.total || 0 };
+      renderFloatingBar();
+      if (msg.payload.done) {
+        const { total, wrong, answered } = getStats();
+        showToast(msg.payload.error || (msg.payload.cancelled ? `已停止遍历（已同步 ${answered}/${total} 题）` : `遍历完成：共 ${total} 题 · 已同步 ${answered} 题 · ${wrong} 错`));
+      }
       return Promise.resolve({ ok: true });
     }
   }

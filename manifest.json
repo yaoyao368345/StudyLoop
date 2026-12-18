@@ -61,6 +61,7 @@
       ],
       "js": [
         "content/quiz_parser.js",
+        "content/quiz_crawler.js",
         "content/nlm_bridge.js"
       ],
       "css": [

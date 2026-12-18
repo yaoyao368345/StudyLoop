@@ -117,6 +117,15 @@
   background: #1765cc;
 }
 
+.nlm-qb-btn.danger {
+  background: #fce8e6;
+  color: #c5221f;
+}
+
+.nlm-qb-btn.danger:hover {
+  background: #fad2cf;
+}
+
 .nlm-qb-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;

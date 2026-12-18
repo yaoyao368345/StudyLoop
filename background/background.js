@@ -148,31 +148,40 @@ async function relayToTopFrame(msg, sender) {
   const tabId = sender?.tab?.id;
   if (tabId == null) return { ok: false, error: "缺少标签页上下文" };
 
+  const typeMap = {
+    FRAME_HEARTBEAT: "TOP_FRAME_HEARTBEAT",
+    FRAME_QUIZ_UPDATE: "TOP_MERGE_FRAME_QUESTIONS",
+    FRAME_CRAWL_PROGRESS: "TOP_CRAWL_PROGRESS"
+  };
   const message = msg.type === "FRAME_HEARTBEAT"
     ? {
-        type: "TOP_FRAME_HEARTBEAT",
+        type: typeMap[msg.type],
         payload: {
           ...(msg.payload || {}),
           frameId: sender?.frameId ?? null,
           receivedAt: Date.now()
         }
       }
-    : { type: "TOP_MERGE_FRAME_QUESTIONS", payload: msg.payload };
+    : { type: typeMap[msg.type], payload: msg.payload };
   const response = await api.tabs.sendMessage(tabId, message, { frameId: 0 });
   if (response?.ok === false) throw new Error(response.error || "顶层帧拒绝了消息");
   return { ok: true };
 }
 
-async function requestFullTabScan(msg, sender) {
-  let tabId = [msg.tabId, msg.payload?.tabId].find((id) => Number.isInteger(id) && id >= 0)
+async function resolveNotebookTabId(msg, sender) {
+  const explicit = [msg.tabId, msg.payload?.tabId].find((id) => Number.isInteger(id) && id >= 0)
     ?? sender?.tab?.id;
-  if (tabId == null) {
-    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-    if (tab?.id == null || !/^https:\/\/notebook(lm)?\.google\.com\//i.test(tab.url)) {
-      return { ok: false, error: "当前标签页不是 NotebookLM 页面" };
-    }
-    tabId = tab.id;
+  if (explicit != null) return { tabId: explicit };
+  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id == null || !/^https:\/\/notebook(lm)?\.google\.com\//i.test(tab.url)) {
+    return { error: "当前标签页不是 NotebookLM 页面" };
   }
+  return { tabId: tab.id };
+}
+
+async function requestFullTabScan(msg, sender) {
+  const { tabId, error } = await resolveNotebookTabId(msg, sender);
+  if (error) return { ok: false, error };
 
   // Omit frameId so the quiz iframe scans while the top frame returns the aggregate.
   const response = await api.tabs.sendMessage(tabId, { type: "FORCE_SCAN_DOM" });
@@ -182,14 +191,32 @@ async function requestFullTabScan(msg, sender) {
   return response;
 }
 
+async function broadcastCrawl(msg, sender, type) {
+  const { tabId, error } = await resolveNotebookTabId(msg, sender);
+  if (error) return { ok: false, error };
+  const response = await api.tabs.sendMessage(tabId, { type }).catch((err) => {
+    warn(type, err);
+    return null;
+  });
+  return response?.ok ? response : { ok: type === "STOP_CRAWL_ALL", error: response?.error || "未检测到活跃测验页面，请先打开测验" };
+}
+
 api.runtime.onMessage.addListener((msg, sender) => {
   return (async () => {
-    if (msg.type === "FRAME_HEARTBEAT" || msg.type === "FRAME_QUIZ_UPDATE") {
+    if (msg.type === "FRAME_HEARTBEAT" || msg.type === "FRAME_QUIZ_UPDATE" || msg.type === "FRAME_CRAWL_PROGRESS") {
       return relayToTopFrame(msg, sender);
     }
 
     if (msg.type === "REQUEST_FULL_TAB_SCAN") {
       return requestFullTabScan(msg, sender);
+    }
+
+    if (msg.type === "REQUEST_CRAWL_ALL") {
+      return broadcastCrawl(msg, sender, "START_CRAWL_ALL");
+    }
+
+    if (msg.type === "CANCEL_CRAWL_ALL") {
+      return broadcastCrawl(msg, sender, "STOP_CRAWL_ALL");
     }
 
     if (msg.type === "SAVE_QUIZ_SESSION") {

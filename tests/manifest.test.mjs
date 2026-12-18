@@ -146,8 +146,10 @@ test("AC-01 enables origin fallback in both NotebookLM worlds without match_abou
   const entries = scripts.filter(({ matches }) => matches.includes("https://*.usercontent.goog/*"));
   assert.deepEqual(entries.map(({ world }) => world).sort(), ["ISOLATED", "MAIN"]);
   for (const entry of entries) {
-    const mainScript = entry.world === "MAIN" ? "content/nlm_interceptor.js" : "content/nlm_bridge.js";
-    assert.deepEqual(entry.js, ["content/quiz_parser.js", mainScript]);
+    const expectedJs = entry.world === "MAIN"
+      ? ["content/quiz_parser.js", "content/nlm_interceptor.js"]
+      : ["content/quiz_parser.js", "content/quiz_crawler.js", "content/nlm_bridge.js"];
+    assert.deepEqual(entry.js, expectedJs);
     assert.ok(entry.matches.includes("https://notebooklm.google.com/*"));
     assert.ok(entry.matches.includes("https://notebook.google.com/*"));
     assert.equal(entry.all_frames, true);
