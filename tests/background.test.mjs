@@ -285,3 +285,41 @@ test("真实弹窗扫描后刷新会话并展示当前页统计、权限提示�
   assert.match(status.textContent, /请先切到 NotebookLM 页面/);
   assert.equal(popup.calls.runtimeMessages.length, messageCount);
 });
+
+test("多选错题在 Markdown 和 JSON 导出中明确列出漏选（少选）与多选（错选）", async (t) => {
+  const background = loadBackground(t, { tabs: { async query() { return []; }, async create() { return { id: 9 }; } } });
+  const options = [
+    { label: "A", text: "串联电流相同", isCorrect: true },
+    { label: "B", text: "电压高于总压降", isCorrect: true },
+    { label: "C", text: "并联各配电阻", isCorrect: true },
+    { label: "D", text: "并联共用电阻", isCorrect: false }
+  ];
+  await background.dispatch({
+    type: "SAVE_QUIZ_SESSION",
+    payload: {
+      notebookId: "ms", notebookTitle: "多选导出测试",
+      questions: [
+        { questionNumber: 1, question: "少选", options, userChoice: "B. 电压高于总压降；C. 并联各配电阻", correctAnswer: "A. 串联电流相同；B. 电压高于总压降；C. 并联各配电阻", isCorrect: false },
+        { questionNumber: 2, question: "多选且少选", options, userChoice: "B. 电压高于总压降；D. 并联共用电阻", correctAnswer: "A. 串联电流相同；B. 电压高于总压降；C. 并联各配电阻", isCorrect: false },
+        { questionNumber: 3, question: "多选", options, userChoice: "A. 串联电流相同；B. 电压高于总压降；C. 并联各配电阻；D. 并联共用电阻", correctAnswer: "A. 串联电流相同；B. 电压高于总压降；C. 并联各配电阻", isCorrect: false },
+        { questionNumber: 4, question: "全对", options, userChoice: "A. 串联电流相同；B. 电压高于总压降；C. 并联各配电阻", correctAnswer: "A. 串联电流相同；B. 电压高于总压降；C. 并联各配电阻", isCorrect: true }
+      ]
+    }
+  });
+  await background.dispatch({ type: "SEND_TO_GEMINI", payload: { notebookId: "ms", onlyWrong: false } });
+  const { pendingTransfer: md } = await background.browser.storage.local.get("pendingTransfer");
+  assert.match(md.fileContent, /第 1 题[\s\S]*- \*\*多选差错\*\*：漏选（少选）：A\. 串联电流相同\n/);
+  assert.match(md.fileContent, /第 2 题[\s\S]*- \*\*多选差错\*\*：漏选（少选）：A\. 串联电流相同；C\. 并联各配电阻 ｜ 多选（错选）：D\. 并联共用电阻\n/);
+  assert.match(md.fileContent, /第 3 题[\s\S]*- \*\*多选差错\*\*：多选（错选）：D\. 并联共用电阻\n/);
+  const q4Section = md.fileContent.split("## 第 4 题")[1];
+  assert.doesNotMatch(q4Section, /多选差错/);
+
+  await background.dispatch({ type: "SAVE_SETTINGS", payload: { format: "json" } });
+  await background.dispatch({ type: "SEND_TO_GEMINI", payload: { notebookId: "ms", onlyWrong: false } });
+  const { pendingTransfer: js } = await background.browser.storage.local.get("pendingTransfer");
+  const parsed = JSON.parse(js.fileContent);
+  assert.deepEqual(parsed.items[0].multiDiff, { missing: ["A. 串联电流相同"], extra: [] });
+  assert.deepEqual(parsed.items[1].multiDiff, { missing: ["A. 串联电流相同", "C. 并联各配电阻"], extra: ["D. 并联共用电阻"] });
+  assert.deepEqual(parsed.items[2].multiDiff, { missing: [], extra: ["D. 并联共用电阻"] });
+  assert.equal(parsed.items[3].multiDiff, undefined);
+});

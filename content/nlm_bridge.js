@@ -11,7 +11,10 @@
 
   const api = typeof browser !== "undefined" ? browser : chrome;
   const IS_TOP_FRAME = window === window.top;
-  const { normalizeText, canonicalStemKey, choiceOptionKey, sameStem, cardMatchesQuestion, findQuestion } = parser;
+  const {
+    normalizeText, canonicalStemKey, choiceOptionKey, sameStem, cardMatchesQuestion, findQuestion,
+    optionPrefix, stripOptionPrefix, inferChoiceVerdict, remapChoiceAnswer
+  } = parser;
   const state = {
     notebookId: IS_TOP_FRAME ? getNotebookId() : null,
     questions: [],
@@ -65,40 +68,6 @@
       notebookId, questions: [], quizSignature: "", quizTotal: null, lastSubframeHeartbeatAt: null
     });
     renderFloatingBar();
-  }
-
-  function choiceMatches(answer, options) {
-    const raw = normalizeText(answer).normalize("NFKC");
-    const prefix = raw.match(optionPrefix);
-    const text = stripOptionPrefix(raw);
-    const key = choiceOptionKey(text);
-    if (prefix && key) {
-      const labeled = options.find((option) =>
-        option.label === prefix[1].toUpperCase() && choiceOptionKey(option.text) === key);
-      if (labeled) return labeled;
-    }
-    const label = raw.match(/^[A-F][.、):]?$/i)?.[0][0].toUpperCase();
-    if (label) return options.find((option) => option.label === label);
-    const exact = options.filter((option) => normalizeText(option.text) === text);
-    if (exact.length === 1) return exact[0];
-    const normalized = key ? options.filter((option) => choiceOptionKey(option.text) === key) : [];
-    return normalized.length === 1 ? normalized[0] : null;
-  }
-
-  function inferChoiceVerdict(userChoice, correctAnswer, options) {
-    const selected = choiceMatches(userChoice, options);
-    const correct = choiceMatches(correctAnswer, options);
-    if (selected && correct) return selected.label === correct.label;
-    return null;
-  }
-
-  function remapChoiceAnswer(answer, options) {
-    if (!answer || !options?.length) return answer;
-    return answer.split("；").map((part) => {
-      const text = stripOptionPrefix(part);
-      const exact = choiceOptionKey(text) ? options.filter((opt) => choiceOptionKey(opt.text) === choiceOptionKey(text)) : [];
-      return exact.length === 1 ? `${exact[0].label}. ${text}` : part;
-    }).join("；");
   }
 
   function upsertQuestion(incoming, source, verifyDomCard) {
@@ -242,7 +211,6 @@
   const blankInputs = 'input:not([type="checkbox" i]):not([type="radio" i]):not([type="hidden" i])';
   const entrySelector = `${textEntries}, ${blankInputs}`;
   const progressPattern = /^(\d{1,3})\s*\/\s*(\d{1,3})$/;
-  const optionPrefix = /^([A-F])(?:[.、)）:]\s*|\s+)(?=\S)/i;
   const incorrect = /不太对|回答错误|答错了|不正确|\b(?:Not quite|Incorrect|Wrong)\b|[✗✕✖❌]/i;
   const writtenIncorrect = /错误(?=$|[！!。:：\s])|部分正确|不太准确|需要改进|不够完整|\b(?:Partially correct|Needs improvement)\b/i;
   const success = /答对了|回答正确|完全正确|回答准确|说得对|没错|太棒了|\b(?:That['’]s right|Great job)\b|\bCorrect[!！]/i;
@@ -328,10 +296,6 @@
     }
     const el = [...candidates].find((node) => matches.has(node));
     return el ? { el, ...matches.get(el) } : null;
-  }
-
-  function stripOptionPrefix(text) {
-    return normalizeText(text).replace(optionPrefix, "");
   }
 
   function feedbackFrom(text, written = false) {
@@ -518,19 +482,31 @@
       return { ...option, selected, hasBoxIcon: /\bcheck_box(?:_outline_blank)?\b/i.test(iconNames) };
     });
     const bankCorrectCount = bankMatch?.options?.filter((o) => o.isCorrect === true).length ?? 0;
+    const cardText = cleanDomText(card.card, [group]);
     const isMulti = Boolean(
       group.matches('[aria-multiselectable="true"]') ||
       group.querySelector('input[type="checkbox" i], [role="checkbox"]') ||
+      /请选择所有适用选项|Select all that apply/i.test(cardText) ||
       rawCandidates.some((o) => o.hasBoxIcon) || bankCorrectCount >= 2 ||
       rawCandidates.filter((o) => o.selected).length > 1 ||
       rawCandidates.filter((o) => /^(?:正确|不正确)\s+(?=\S)/.test(o.text)).length >= 2
     );
     const badgeOnly = /^(?:正确|不正确|Correct|Incorrect)$/i;
+    const userTagLine = /^(?:[·•・]\s*)?(?:您的回答|你的回答|我的回答|Your answer)$/i;
+    const userTagTail = /\s*(?:[·•・]\s*|\s+)(?:您的回答|你的回答|我的回答|Your answer)\s*$/i;
     const candidates = isMulti ? rawCandidates.map((o) => {
-      const lines = (o.bodyLines || []).filter((line, i, arr) => !(i === 0 && arr.length > 1 && badgeOnly.test(line)));
+      let pickedByTag = false;
+      const lines = (o.bodyLines || [])
+        .filter((line, i, arr) => !(i === 0 && arr.length > 1 && badgeOnly.test(line)))
+        .map((line) => {
+          if (userTagLine.test(line)) { pickedByTag = true; return ""; }
+          if (userTagTail.test(line)) { pickedByTag = true; return normalizeText(line.replace(userTagTail, "")); }
+          return line;
+        })
+        .filter((line) => line && !(pickedByTag && /^[·•・]$/.test(line)));
       const lead = (lines[0] ? stripOptionPrefix(lines[0]) : o.lead || o.text).replace(multiBadge, "");
       const text = stripOptionPrefix(lines.join(" ") || o.text).replace(multiBadge, "");
-      return { ...o, text: text || o.text, lead: lead || text || o.lead };
+      return { ...o, selected: o.selected || pickedByTag, text: text || o.text, lead: lead || text || o.lead };
     }) : rawCandidates;
     const answer = (option) => option ? `${option.label}. ${option.text}` : "";
     const selected = candidates.filter((option) => option.selected);
@@ -539,17 +515,17 @@
     }));
     if (isMulti) {
       const cardFb = feedbackFrom(card.feedback, true);
-      const wrong = cardFb.wrong || hasWrongFeedbackBox(card.card, [group]);
-      const right = !wrong && cardFb.right;
+      const multiScore = cardText.match(/(\d+)\s*个正确\s*[，,]\s*共\s*(\d+)\s*个|(\d+)\s*(?:of|\/)\s*(\d+)\s*correct/i);
+      const scoreGot = multiScore ? Number(multiScore[1] ?? multiScore[3]) : null;
+      const scoreTotal = multiScore ? Number(multiScore[2] ?? multiScore[4]) : null;
+      const pickedWrong = selected.some((o) => o.wrong);
+      const wrong = cardFb.wrong || hasWrongFeedbackBox(card.card, [group]) || pickedWrong ||
+        (scoreGot !== null && scoreTotal > 0 && scoreGot < scoreTotal);
+      const right = !wrong && (cardFb.right || (scoreGot !== null && scoreTotal > 0 && scoreGot >= scoreTotal));
       const multiAnswer = (o) => `${o.label}. ${o.lead || o.text}`;
       const correctList = candidates.filter((o) => o.right && !o.wrong);
       const correctAnswer = (correctList.length && correctList.length >= bankCorrectCount
         ? correctList.map(multiAnswer).join("；") : "") || cardFb.correctAnswer;
-      const optMeta = selected.length ? undefined : candidates.slice(0, 2).map((o) => ({
-        tag: o.el.localName, cls: (o.el.getAttribute("class") || "").slice(0, 40),
-        aria: o.el.getAttribute("aria-checked") || o.el.getAttribute("aria-label")?.slice(0, 20),
-        icons: [...o.el.querySelectorAll(icons)].map((i) => normalizeText(i.textContent)).filter(Boolean)
-      }));
       return {
         question: card.question, questionType: "choice", multi: true,
         questionNumber: card.progress?.questionNumber ?? null, quizTotal: card.progress?.quizTotal ?? null,
@@ -559,8 +535,7 @@
         isCorrect: wrong ? false : right ? true : null,
         inferChoice: false,
         explanation: cardFb.explanation || "",
-        cardFeedback: normalizeText(card.feedback).slice(0, 80),
-        optMeta
+        cardFeedback: normalizeText(multiScore?.[0] || card.feedback).slice(0, 80)
       };
     }
     const feedback = feedbackFrom(card.feedback);
@@ -772,7 +747,6 @@
           type: question.questionType, multi: question.multi || undefined, num: question.questionNumber,
           total: question.quizTotal, isCorrect: question.isCorrect, userChoice: question.userChoice?.slice(0, 50),
           cardFb: question.multi ? question.cardFeedback : undefined,
-          optMeta: question.multi ? question.optMeta : undefined,
           domStemKey: canonicalStemKey(question.question).slice(0, 80),
           domOpts: rejected ? question.options?.map((o) => `${o.label}:${(o.lead || o.text).slice(0, 24)}`) : undefined
         },

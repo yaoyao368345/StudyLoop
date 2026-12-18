@@ -571,6 +571,49 @@
       sameStem(incoming.question, q.question));
   }
 
+  const optionPrefix = /^([A-F])(?:[.、)）:]\s*|\s+)(?=\S)/i;
+
+  function stripOptionPrefix(text) {
+    return normalizeText(text).replace(optionPrefix, "");
+  }
+
+  function choiceMatches(answer, options) {
+    const raw = normalizeText(answer).normalize("NFKC");
+    const prefix = raw.match(optionPrefix);
+    const text = stripOptionPrefix(raw);
+    const key = choiceOptionKey(text);
+    if (prefix && key) {
+      const labeled = options.find((option) =>
+        option.label === prefix[1].toUpperCase() && choiceOptionKey(option.text) === key);
+      if (labeled) return labeled;
+    }
+    const label = raw.match(/^[A-F][.、):]?$/i)?.[0][0].toUpperCase();
+    if (label) return options.find((option) => option.label === label);
+    const exact = options.filter((option) => normalizeText(option.text) === text);
+    if (exact.length === 1) return exact[0];
+    const normalized = key ? options.filter((option) => choiceOptionKey(option.text) === key) : [];
+    return normalized.length === 1 ? normalized[0] : null;
+  }
+
+  function inferChoiceVerdict(userChoice, correctAnswer, options) {
+    const selected = choiceMatches(userChoice, options);
+    const correct = choiceMatches(correctAnswer, options);
+    if (selected && correct) return selected.label === correct.label;
+    return null;
+  }
+
+  function remapChoiceAnswer(answer, options) {
+    if (!answer || !options?.length) return answer;
+    const parts = answer.split("；").map((part) => {
+      const text = stripOptionPrefix(part);
+      const key = choiceOptionKey(text);
+      const exact = key ? options.filter((opt) => choiceOptionKey(opt.text) === key) : [];
+      return exact.length === 1 ? `${exact[0].label}. ${text}` : part;
+    });
+    if (parts.length > 1) parts.sort((a, b) => a.localeCompare(b));
+    return parts.join("；");
+  }
+
   globalThis.__NLM_QUIZ_PARSER__ = Object.freeze({
     looksLikeQuizPayload,
     extractQuizBanksFromAny,
@@ -589,6 +632,10 @@
     choiceOptionKey,
     sameStem,
     cardMatchesQuestion,
-    findQuestion
+    findQuestion,
+    optionPrefix,
+    stripOptionPrefix,
+    inferChoiceVerdict,
+    remapChoiceAnswer
   });
 })();

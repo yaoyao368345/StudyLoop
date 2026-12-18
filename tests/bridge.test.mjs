@@ -918,6 +918,74 @@ test("T04 AC-04 remaps shuffled DOM option letters to bank order and skips stand
   await tab.scan();
   const q6 = (await tab.session()).questions[5];
   assert.equal(q6.isCorrect, true);
-  assert.equal(q6.userChoice, "B. 选项二；A. 选项一");
+  assert.equal(q6.userChoice, "A. 选项一；B. 选项二");
   assert.equal(q6.correctAnswer, "A. 选项一；B. 选项二");
+});
+
+test("T04 AC-04 captures real graded multi-select '· 您的回答' and '2 个正确，共 3 个' (missing, extra, both, all right)", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED与稳压管", 26);
+  quiz.questions[10] = {
+    question: "关于多颗 LED 连接方式的电路设计原则，下列描述正确的有哪些？",
+    questionType: "choice",
+    answerOptions: [
+      { text: "串联接法下所有 LED 流过的电流严格相同。", isCorrect: true },
+      { text: "串联接法要求电源电压必须高于所有串联 LED 的 $V_f$ 之和。", isCorrect: true },
+      { text: "多颗 LED 并联使用时，应当为每颗 LED 各自单独配置一只限流电阻。", isCorrect: true },
+      { text: "多颗 LED 并联时共用一只限流电阻可以节省成本。", isCorrect: false }
+    ]
+  };
+  await capture(tab.top, quiz);
+  // Missing A (少选): picked B, C; 2 个正确，共 3 个
+  const child = tab.addFrame(1, `
+    <div class="quiz-card">
+      <div>11/26</div>
+      <h2>关于多颗 LED 连接方式的电路设计原则，下列描述正确的有哪些？</h2>
+      <div>请选择所有适用选项</div>
+      <div class="opts">
+        <div><span class="google-symbols">check</span><div>正确</div><div>串联接法下所有 LED 流过的电流严格相同。</div><span class="google-symbols">expand_more</span></div>
+        <div><span class="google-symbols">check</span><div>正确</div><div>串联接法要求电源电压必须高于所有串联 LED 的 Vf 之和。 · <strong>您的回答</strong></div><span class="google-symbols">expand_more</span></div>
+        <div><span class="google-symbols">check</span><div>正确</div><div>多颗 LED 并联使用时，应当为每颗 LED 各自单独配置一只限流电阻。</div><div>·</div><div>您的回答</div></div>
+        <div><span class="google-symbols">close</span><div>不正确</div><div>多颗 LED 并联时共用一只限流电阻可以节省成本。</div></div>
+      </div>
+      <div>2 个正确，共 3 个</div>
+    </div>`);
+  child.runScript(bridge);
+  await tab.scan();
+  let q11 = (await tab.session()).questions[10];
+  assert.equal(q11.isCorrect, false);
+  assert.equal(
+    q11.userChoice,
+    "B. 串联接法要求电源电压必须高于所有串联 LED 的 Vf 之和。；C. 多颗 LED 并联使用时，应当为每颗 LED 各自单独配置一只限流电阻。"
+  );
+
+  // Extra D (多选): picked A, B, C, D; even if score says 3/3, picking wrong D makes isCorrect=false
+  child.document.body.innerHTML = `
+    <div class="quiz-card">
+      <div>11/26</div>
+      <h2>关于多颗 LED 连接方式的电路设计原则，下列描述正确的有哪些？</h2>
+      <div>请选择所有适用选项</div>
+      <div class="opts">
+        <div><span class="google-symbols">check</span><div>正确</div><div>串联接法下所有 LED 流过的电流严格相同。 · 您的回答</div></div>
+        <div><span class="google-symbols">check</span><div>正确</div><div>串联接法要求电源电压必须高于所有串联 LED 的 Vf 之和。 · 您的回答</div></div>
+        <div><span class="google-symbols">check</span><div>正确</div><div>多颗 LED 并联使用时，应当为每颗 LED 各自单独配置一只限流电阻。 · 您的回答</div></div>
+        <div><span class="google-symbols">close</span><div>不正确</div><div>多颗 LED 并联时共用一只限流电阻可以节省成本。 · 您的回答</div></div>
+      </div>
+      <div>3 个正确，共 3 个</div>
+    </div>`;
+  await tab.scan();
+  q11 = (await tab.session()).questions[10];
+  assert.equal(q11.isCorrect, false);
+  assert.match(q11.userChoice, /^A\..+；B\..+；C\..+；D\./);
+
+  // All right (全对): picked A, B, C; 3 个正确，共 3 个
+  child.document.body.innerHTML = child.document.body.innerHTML.replace(
+    "节省成本。 · 您的回答", "节省成本。"
+  );
+  await tab.scan();
+  q11 = (await tab.session()).questions[10];
+  assert.equal(q11.isCorrect, true);
+  assert.match(q11.userChoice, /^A\..+；B\..+；C\./);
+  assert.doesNotMatch(q11.userChoice, /D\./);
 });

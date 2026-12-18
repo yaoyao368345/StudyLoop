@@ -41,6 +41,26 @@ function sortQuestions(questions) {
   );
 }
 
+function getMultiSelectDiff(q) {
+  if (q.isCorrect !== false || !q.userChoice) return null;
+  const opts = q.options || [];
+  const correctOpts = opts.filter((o) => o.isCorrect === true);
+  const isMulti = correctOpts.length >= 2 || q.userChoice.includes("；") || (q.correctAnswer || "").includes("；");
+  if (!isMulti) return null;
+  const parseLabels = (str) => String(str || "").split("；")
+    .map((p) => p.trim().match(/^([A-F])[.、)）:\s]/i)?.[1]?.toUpperCase()).filter(Boolean);
+  const chosen = new Set(parseLabels(q.userChoice));
+  const expected = new Set(correctOpts.length ? correctOpts.map((o) => o.label) : parseLabels(q.correctAnswer));
+  if (!chosen.size || !expected.size) return null;
+  const fmt = (label) => {
+    const opt = opts.find((o) => o.label === label);
+    return opt ? `${opt.label}. ${opt.text}` : label;
+  };
+  const missing = [...expected].filter((l) => !chosen.has(l)).sort().map(fmt);
+  const extra = [...chosen].filter((l) => !expected.has(l)).sort().map(fmt);
+  return missing.length || extra.length ? { missing, extra } : null;
+}
+
 function buildMarkdownReport(session, onlyWrong) {
   const all = sortQuestions(session.questions);
   const filtered = onlyWrong ? all.filter((q) => q.isCorrect === false) : all;
@@ -80,6 +100,13 @@ function buildMarkdownReport(session, onlyWrong) {
       });
     }
     if (q.userChoice) lines.push(`- **我的作答**：${q.userChoice}`);
+    const multiDiff = getMultiSelectDiff(q);
+    if (multiDiff) {
+      const parts = [];
+      if (multiDiff.missing.length) parts.push(`漏选（少选）：${multiDiff.missing.join("；")}`);
+      if (multiDiff.extra.length) parts.push(`多选（错选）：${multiDiff.extra.join("；")}`);
+      lines.push(`- **多选差错**：${parts.join(" ｜ ")}`);
+    }
     if (q.correctAnswer) lines.push(`- **标准答案**：${q.correctAnswer}`);
     if (q.explanation) lines.push(`- **原解析**：${q.explanation}`);
     if (q.hint) lines.push(`- **提示**：${q.hint}`);
@@ -92,7 +119,10 @@ function buildMarkdownReport(session, onlyWrong) {
 function buildJsonReport(session, onlyWrong) {
   const all = sortQuestions(session.questions);
   const filtered = onlyWrong ? all.filter((q) => q.isCorrect === false) : all;
-  const items = filtered.length > 0 ? filtered : all;
+  const items = (filtered.length > 0 ? filtered : all).map((q) => {
+    const multiDiff = getMultiSelectDiff(q);
+    return multiDiff ? { ...q, multiDiff } : q;
+  });
   return JSON.stringify(
     {
       notebookTitle: session.notebookTitle,
