@@ -712,3 +712,31 @@ test("T04 AC-04 batch-captures all wrong and right items from the summary page",
   assert.equal(qs[3].isCorrect, false);
   assert.equal(qs[6].isCorrect, false);
 });
+
+test("T04 AC-04 captures graded fill-in-the-blank card without input (问题4:, inline 1.2, AI grading notice)", async (t) => {
+  const tab = connectTab(t);
+  tab.top.runScript(bridge);
+  const quiz = makeQuiz("LED与稳压管", 26);
+  quiz.questions[3] = {
+    question: "单片机 $3.3\\ \\text{V}$ 引脚驱动一颗黄绿光 LED（$V_f = 2.0\\ \\text{V}$），串联了一只 $1\\ \\text{k}\\Omega$ 的限流电阻，此时通过 LED 的工作电流为 ____ mA。",
+    type: "fill_in_blank",
+    acceptedAnswers: ["1.3"]
+  };
+  await capture(tab.top, quiz);
+  const child = tab.addFrame(1, `
+    <div class="quiz-card">
+      <div>4/26</div>
+      <div class="body">
+        <div>问题4:单片机 3.3 V 引脚驱动一颗黄绿光 LED（Vf=2.0 V），串联了一只 1 kΩ 的限流电阻，此时通过 LED 的工作电流为 1.2 mA。</div>
+        <div>AI会在测验结束时对此类问题进行评分</div>
+        <div><span class="google-symbols">close</span>不太对<div>正确答案是：1.3。根据欧姆定律...</div></div>
+      </div>
+    </div>`);
+  child.runScript(bridge);
+  const result = await tab.scan();
+  assert.equal(result.total, 26);
+  assert.equal(result.wrong, 1);
+  const q4 = (await tab.session()).questions[3];
+  assert.equal(q4.isCorrect, false);
+  assert.equal(q4.correctAnswer, "1.3");
+});

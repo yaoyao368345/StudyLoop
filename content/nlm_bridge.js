@@ -77,15 +77,27 @@
 
   function canonicalStemKey(text) {
     return normalizeMath(text)
-      .replace(/^(?:(?:第\s*\d+\s*题|Question\s+\d+\b)\s*[:.、)-]?\s*|\d+\.\s+)/i, "")
+      .replace(/^(?:(?:第\s*\d+\s*题|问题\s*\d+|Question\s+\d+\b)\s*[:.、)-]?\s*|\d+[.、)）:]\s*)/i, "")
+      .replace(/[（(]\s*(?:简答题|单选题|多选题|填空题|选择题|判断题|问答题)\s*[)）]/g, "")
       .replace(/_{2,}|\[blank\]|\{\{blank\}\}/gi, "")
       .replace(/(?<!\d)\.|\.(?!\d)/g, "")
       .replace(/[^\p{L}\p{N}\p{M}+\-=.√×÷±∓≤≥≠≈∞°/·%<>]/gu, "")
       .toLowerCase();
   }
 
-  function choiceOptionKey(text) {
-    return normalizeMath(text).replace(/[$\s{}]/g, "");
+  function matchesBlankTemplate(template, candidate) {
+    if (!/(?:_{2,}|\[blank\]|\{\{blank\}\})/i.test(template)) return false;
+    const parts = template.split(/(?:_{2,}|\[blank\]|\{\{blank\}\})/gi).map(canonicalStemKey).filter(Boolean);
+    if (!parts.length) return false;
+    const target = canonicalStemKey(candidate);
+    if (!target.startsWith(parts[0])) return false;
+    let pos = parts[0].length;
+    for (let i = 1; i < parts.length; i += 1) {
+      const idx = target.indexOf(parts[i], pos);
+      if (idx < 0) return false;
+      pos = idx + parts[i].length;
+    }
+    return parts.length === 1 || target.endsWith(parts[parts.length - 1]);
   }
 
   function sameStem(a, b) {
@@ -93,15 +105,24 @@
     const second = canonicalStemKey(b);
     if (!first || !second) return false;
     if (first === second) return true;
+    if (matchesBlankTemplate(b, a) || matchesBlankTemplate(a, b)) return true;
     // Fractions and multiplication can differ in separators between LaTeX and DOM text.
     return latexSyntax.test(a) !== latexSyntax.test(b) &&
       first.replace(/[/·]/g, "") === second.replace(/[/·]/g, "");
   }
 
+  function choiceOptionKey(text) {
+    return normalizeMath(text).replace(/[$\s{}]/g, "");
+  }
+
   function cardMatchesQuestion(card, question) {
     if (!question || (card.questionType !== "summary" &&
-        (card.questionType === "choice") !== (question.questionType === "choice")) ||
-        !sameStem(card.question, question.question)) return false;
+        (card.questionType === "choice") !== (question.questionType === "choice"))) return false;
+    const stemOk = sameStem(card.question, question.question) ||
+      (card.questionType === "summary" && /(?:…|\.\.\.)\s*$/.test(card.question) &&
+        canonicalStemKey(card.question).length >= 10 &&
+        canonicalStemKey(question.question).startsWith(canonicalStemKey(card.question)));
+    if (!stemOk) return false;
     if ((card.options?.length ?? 0) < 2 || (question.options?.length ?? 0) < 2) return true;
     const left = new Set(card.options.map(({ text }) => choiceOptionKey(text)).filter(Boolean));
     const right = new Set(question.options.map(({ text }) => choiceOptionKey(text)).filter(Boolean));
@@ -296,7 +317,7 @@
   const answerHeading = /(?:正确答案示例|参考答案示例|示例答案|正确答案(?:是|为)?|参考答案(?:是|为)?|\b(?:Right|Correct|Model|Sample) answer(?:\s+is)?\b)\s*[:：]?\s*/i;
   const userAnswerHeading = /^(?:您的回答|你的回答|我的回答|\bYour answer\b)\s*[:：]?\s*(.*)$/i;
   const explanationHeading = /(?:答案解析|解析|解释|\b(?:Explanation|Rationale)\b)(?:[^\S\n]*[:：]\s*|[^\S\n]*\n)/i;
-  const gradingNotice = /系统会在测验结束时对此类问题进行评分.*$/;
+  const gradingNotice = /(?:系统|AI)\s*会在测验结束时对此类问题进行评分.*$/i;
   const marks = /[✓✔✅✗✕✖❌]/;
   const optionFeedbackMarker = new RegExp(
     [incorrect, success, answerHeading, explanationHeading, marks].map((pattern) => pattern.source).join("|"), "i"
@@ -476,9 +497,13 @@
       if (options.length < 2 || options.length > 6) continue;
       const marked = options.filter((option) => option.marked).length;
       const buttonGroup = controls.length >= 2 && options.length === controls.length;
+      const isMetaDiv = (text) => gradingNotice.test(text) || userAnswerHeading.test(text) ||
+        /^(?:问题\s*\d+|第\s*\d+\s*题|Question\s+\d+)\s*[:：.、]/i.test(text) ||
+        optionFeedbackLine.test(text) && !/^(?:正确|错误|不正确)$/.test(text);
       const feedbackCards = children.length >= 2 && children.length <= 6 &&
         options.length === children.length && children.every((el) => el.localName === "div") &&
-        options.some(({ wrong, right }) => wrong || right);
+        options.some(({ wrong, right }) => wrong || right) &&
+        !options.some(({ text }) => isMetaDiv(text));
       if (!aria && marked < 2 && !buttonGroup && !feedbackCards) continue;
       const score = Number(aria) * 10 + marked * 2 + Number(controls.length >= 2);
       if (!best || score > best.score || (score === best.score && best.group.contains(group))) {
@@ -602,7 +627,8 @@
       if (answerIdx >= 0) {
         const inline = lines[answerIdx].match(userAnswerHeading)?.[1] || "";
         const endIdx = feedbackIdx > answerIdx ? feedbackIdx : lines.length;
-        userChoice = normalizeText([inline, ...lines.slice(answerIdx + 1, endIdx)].filter(Boolean).join(" "));
+        userChoice = normalizeText([inline, ...lines.slice(answerIdx + 1, endIdx)]
+          .map((line) => line.replace(gradingNotice, "")).filter(Boolean).join(" "));
       }
       const feedbackText = feedbackIdx >= 0 ? lines.slice(feedbackIdx).join("\n") : "";
       const feedback = feedbackFrom(feedbackText, true);
@@ -704,20 +730,38 @@
     scanEmbeddedData();
     const summary = scanSummaryPage(document);
     if (summary !== null) {
+      const valid = [];
+      const rejectedSummary = [];
+      for (const q of summary) {
+        const bm = frameBank ? findQuestion(q, frameBank.questions) : null;
+        if (!frameBank || cardMatchesQuestion(q, bm)) valid.push(q);
+        else rejectedSummary.push({ num: q.questionNumber, dom: canonicalStemKey(q.question).slice(0, 60), bank: canonicalStemKey(bm?.question || "").slice(0, 60) });
+      }
       if (force) {
-        console.info("[NLM-Quiz-Bridge] summary scan:", JSON.stringify({
-          url: location.href, count: summary.length,
-          wrong: summary.filter((q) => q.isCorrect === false).length,
-          right: summary.filter((q) => q.isCorrect === true).length
+        console.info("[NLM-Quiz-Bridge] summary scan: " + JSON.stringify({
+          url: location.href, count: summary.length, valid: valid.length,
+          wrong: valid.filter((q) => q.isCorrect === false).length,
+          right: valid.filter((q) => q.isCorrect === true).length,
+          rejected: rejectedSummary
         }));
       }
-      const valid = summary.filter((q) => !frameBank ||
-        cardMatchesQuestion(q, findQuestion(q, frameBank.questions)));
       if (valid.length) void relayQuestions({ questions: valid, source: "dom", quizSignature: frameBank?.quizSignature });
       return;
     }
     const question = scanWritten(document) ?? scanChoice(document) ?? scanGradedWritten(document);
     const matched = question && frameBank ? findQuestion(question, frameBank.questions) : null;
+    if (question && matched && !question.userChoice && matched.questionType === "fill_in_blank" &&
+        /(?:_{2,}|\[blank\]|\{\{blank\}\})/i.test(matched.question)) {
+      const [pre, post] = matched.question.split(/(?:_{2,}|\[blank\]|\{\{blank\}\})/gi);
+      const pKey = canonicalStemKey(pre);
+      const sKey = canonicalStemKey(post || "");
+      const dKey = canonicalStemKey(question.question);
+      if (pKey && dKey.startsWith(pKey) && (!sKey || dKey.endsWith(sKey))) {
+        const filled = sKey ? dKey.slice(pKey.length, dKey.length - sKey.length) : dKey.slice(pKey.length);
+        if (filled) question.userChoice = filled;
+      }
+      question.questionType = "fill_in_blank";
+    }
     const rejected = Boolean(question && frameBank &&
       ((question.quizTotal != null && question.quizTotal !== frameBank.quizTotal) ||
         !cardMatchesQuestion(question, matched)));
